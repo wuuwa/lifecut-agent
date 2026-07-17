@@ -5,7 +5,12 @@ from uuid import uuid4
 
 
 class UserProfile(BaseModel):
-    user_id: str
+    user_id: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_-]+$",
+        description="仅允许字母、数字、下划线、连字符，长度1~64"
+    )
     age: int | None = None
     gender: str | None = None
     height_cm: float | None = None

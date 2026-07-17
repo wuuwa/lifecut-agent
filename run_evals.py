@@ -122,6 +122,10 @@ def main():
     evaluator.eval_request_id_propagates_to_all_traces()
     evaluator.eval_api_returns_request_id()
 
+    evaluator.memory_store_rejects_unsafe_user_id()
+    evaluator.api_rejects_unsafe_user_id()
+    evaluator.memory_store_atomic_replace()
+
 
     # 10. 打印评测汇总报告
     evaluator.print_report()

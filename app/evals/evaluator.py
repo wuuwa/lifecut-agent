@@ -929,6 +929,68 @@ class Evaluator:
             message="HTTP接口返回标准X-Request-ID头与JSON内request_id"
         ))
 
+    def memory_store_rejects_unsafe_user_id(self):
+        from app.harness.memory_store import MemoryStore
+        import shutil
+        store = MemoryStore(base_dir="runs/test_memory")
+        rejected = False
+        try:
+            store.save_memory("../outside", {"foo": "bar"})
+        except ValueError:
+            rejected = True
+        # 清理测试目录
+        shutil.rmtree(store.base_dir, ignore_errors=True)
+        self.results.append(EvalResult(
+            case_name="memory_store_rejects_unsafe_user_id",
+            passed=rejected,
+            expected="传入越界路径user_id应抛出ValueError并拒绝写入",
+            actual={"rejected": rejected},
+            message="校验非法路径user_id，防止目录逃逸"
+        ))
+
+    def api_rejects_unsafe_user_id(self):
+        payload = {
+            "task": "随便测试",
+            "user_profile": {
+                "user_id": "../../outside"
+            }
+        }
+        resp = api_client.post("/v1/chat", json=payload)
+        passed = resp.status_code == 422
+        self.results.append(EvalResult(
+            case_name="api_rejects_unsafe_user_id",
+            passed=passed,
+            expected="非法user_id接口返回422参数校验错误",
+            actual={"status_code": resp.status_code},
+            message="FastAPI模型拦截非法user_id格式"
+        ))
+
+    def memory_store_atomic_replace(self):
+        from app.harness.memory_store import MemoryStore
+        import shutil
+        store = MemoryStore(base_dir="runs/test_atomic_memory")
+        user_id = "ATOMIC_TEST_USER"
+        # 两次覆盖写入
+        store.save_memory(user_id, {"version": 1})
+        store.save_memory(user_id, {"version": 2})
+        loaded = store.load_memory(user_id)
+        temp_files = list(store.base_dir.glob("*.tmp"))
+        # 断言
+        passed = (loaded == {"version": 2}) and (len(temp_files) == 0)
+        # 清理
+        store.delete_memory(user_id)
+        shutil.rmtree(store.base_dir, ignore_errors=True)
+        self.results.append(EvalResult(
+            case_name="memory_store_atomic_replace",
+            passed=passed,
+            expected="原子写入后版本为2，无残留临时文件",
+            actual={
+                "loaded_data": loaded,
+                "tmp_file_count": len(temp_files)
+            },
+            message="使用临时文件+os.replace原子替换，避免半写损坏JSON"
+        ))
+
 
 class FailingAgent(BaseAgent):
     name = "failing_agent"
