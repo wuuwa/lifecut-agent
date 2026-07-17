@@ -1,0 +1,146 @@
+from pydantic import BaseModel, Field
+from typing import Any
+from datetime import datetime
+from uuid import uuid4
+
+
+class UserProfile(BaseModel):
+    user_id: str
+    age: int | None = None
+    gender: str | None = None
+    height_cm: float | None = None
+    weight_kg: float | None = None
+    goal: str | None = None
+    dietary_preferences: list[str] = Field(default_factory=list)
+    allergies: list[str] = Field(default_factory=list)
+    activity_level: str | None = None
+    available_equipment: list[str] = Field(default_factory=list)
+    weekly_workout_days: int | None = None
+    injuries: list[str] = Field(default_factory=list)
+
+
+class AgentContext(BaseModel):
+    user_profile: UserProfile
+    memory: dict[str, Any] = Field(default_factory=dict)
+    current_trace_id: str | None = None
+    request_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+
+
+class AgentResult(BaseModel):
+    agent_name: str
+    success: bool
+    message: str
+    data: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = None
+    trace_id: str | None = None
+    request_id: str | None = None
+
+
+class NutritionAdvice(BaseModel):
+    summary: str
+    bmi: float | None = None
+    bmi_category: str | None = None
+    calorie_advice: str
+    meal_tracking_advice: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class AgentTrace(BaseModel):
+    trace_id: str
+    agent_name: str
+    task: str
+    success: bool
+    started_at: str
+    ended_at: str
+    duration_ms: float
+    error: str | None = None
+    parent_trace_id: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    request_id: str | None = None
+
+
+class WorkoutAdvice(BaseModel):
+    summary: str
+    recommended_days_per_week: int
+    workout_types: list[str] = Field(default_factory=list)
+    intensity: str
+    weekly_plan: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SupervisorPlan(BaseModel):
+    selected_agents: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class SupervisorSummary(BaseModel):
+    plan: SupervisorPlan
+    results: dict[str, Any] = Field(default_factory=dict)
+    final_message: str
+
+
+class GuardrailResult(BaseModel):
+    passed: bool
+    violations: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+class DailyLog(BaseModel):
+    date: str
+    weight_kg: float | None = None
+    meals: list[str] = Field(default_factory=list)
+    workout: str | None = None
+    mood: str | None = None
+    note: str | None = None
+
+class CheckInSummary(BaseModel):
+    summary: str
+    weight_change_note: str | None = None
+    meal_feedback: str
+    workout_feedback: str
+    next_step: str
+    warnings: list[str] = Field(default_factory=list)
+
+class ToolResult(BaseModel):
+    tool_name: str
+    success: bool
+    data: dict = Field(default_factory=dict)
+    error: str | None = None
+
+class ToolTrace(BaseModel):
+    trace_id: str
+    tool_name: str
+    success: bool
+    started_at: datetime
+    ended_at: datetime
+    duration_ms: float
+    error: str | None = None
+    parent_trace_id: str | None = None
+    metadata: dict = Field(default_factory=dict)
+    request_id: str | None = None
+
+class LLMResult(BaseModel):
+    success: bool
+    text: str = ""
+    model: str
+    error: str | None = None
+
+class LLMTrace(BaseModel):
+    trace_id: str
+    model: str
+    success: bool
+    started_at: datetime
+    ended_at: datetime
+    duration_ms: float
+    prompt_chars: int
+    output_chars: int
+    error: str | None = None
+    parent_trace_id: str | None = None
+    metadata: dict = Field(default_factory=dict)
+    request_id: str | None = None
+
+class ChatRequest(BaseModel):
+    task: str = Field(min_length=1, max_length=2000)
+    user_profile: UserProfile
+

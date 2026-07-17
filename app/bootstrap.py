@@ -1,0 +1,85 @@
+from dataclasses import dataclass
+
+from app.services.lifecut_service import LifeCutService
+from app.harness.registry import AgentRegistry
+from app.harness.runner import AgentRunner
+from app.tools.tool_runner import ToolRunner
+from app.harness.llm_runner import LLMRunner
+from app.core.llm import LLMClient
+from app.harness.memory_store import MemoryStore
+
+from app.agents.nutrition import NutritionAgent
+from app.agents.workout import WorkoutAgent
+from app.agents.checkin import CheckInAgent
+from app.tools.checkin_parser import CheckInParserTool
+from app.agents.supervisor import SupervisorAgent
+
+
+@dataclass
+class AppContainer:
+    """全局组件容器，统一持有所有运行实例，解耦依赖"""
+    service: LifeCutService
+    registry: AgentRegistry
+    agent_runner: AgentRunner
+    tool_runner: ToolRunner
+    llm_runner: LLMRunner
+
+
+def build_container(
+    llm_client=None,
+    memory_base_dir: str = "runs/memory"
+) -> AppContainer:
+
+    # 1. 初始化LLM客户端，支持外部注入FakeLLM用于测试
+    actual_llm_client = llm_client or LLMClient()
+    llm_runner = LLMRunner()
+
+    # 2. 工具执行器 + 打卡解析工具
+    tool_runner = ToolRunner()
+    checkin_parser_tool = CheckInParserTool()
+
+    # 3. Agent运行调度器 + 记忆存储
+    agent_runner = AgentRunner()
+    memory_store = MemoryStore(base_dir=memory_base_dir)
+
+    # 4. Agent注册表
+    registry = AgentRegistry()
+
+    # 5. 实例化三个业务子Agent
+    nutrition_agent = NutritionAgent(
+        llm_client=actual_llm_client,
+        llm_runner=llm_runner
+    )
+    workout_agent = WorkoutAgent()
+    checkin_agent = CheckInAgent(
+        tool_runner=tool_runner,
+        parser_tool=checkin_parser_tool
+    )
+
+    # 先注册子Agent，再创建Supervisor总管
+    registry.register(nutrition_agent)
+    registry.register(workout_agent)
+    registry.register(checkin_agent)
+
+    # 6. 创建并注册顶层调度总管Agent
+    supervisor_agent = SupervisorAgent(
+        registry=registry,
+        runner=agent_runner
+    )
+    registry.register(supervisor_agent)
+
+    # 7. 组装顶层业务Service
+    life_cut_service = LifeCutService(
+        registry=registry,
+        agent_runner=agent_runner,
+        memory_store=memory_store
+    )
+
+    # 打包所有组件进入容器返回
+    return AppContainer(
+        service=life_cut_service,
+        registry=registry,
+        agent_runner=agent_runner,
+        tool_runner=tool_runner,
+        llm_runner=llm_runner
+    )
