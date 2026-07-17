@@ -42,6 +42,12 @@ class Evaluator:
     def __init__(self):
         self.results: list[EvalResult] = []
 
+    def all_passed(self) -> bool:
+        return (
+                len(self.results) > 0
+                and all(result.passed for result in self.results)
+        )
+
 
 
     def eval_supervisor_routing(self, supervisor_agent, context):
@@ -990,6 +996,8 @@ class Evaluator:
             },
             message="使用临时文件+os.replace原子替换，避免半写损坏JSON"
         ))
+
+
 
 
 class FailingAgent(BaseAgent):

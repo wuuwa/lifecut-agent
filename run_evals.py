@@ -130,6 +130,9 @@ def main():
     # 10. 打印评测汇总报告
     evaluator.print_report()
 
+    if not evaluator.all_passed():
+        raise SystemExit(1)
+
 
 if __name__ == "__main__":
     main()
