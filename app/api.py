@@ -121,10 +121,8 @@ def create_app(
         ) -> AgentResult:
             profile = require_profile(user_id)
 
-            task = f"请记录以下每日打卡：{request.text}"
-
-            result = service.handle(
-                task=task,
+            result = service.create_checkin(
+                text=request.text,
                 user_profile=profile,
             )
 

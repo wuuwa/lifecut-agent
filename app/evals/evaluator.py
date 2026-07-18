@@ -12,6 +12,7 @@ from app.evals.test_cases import BMI_CASES
 from app.harness.guardrails import SafetyGuardrails
 from app.harness.llm_runner import LLMRunner
 from app.harness.memory_store import MemoryStore
+from app.harness.plan_executor import PlanExecutor
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
 from app.harness.trace_view import TraceTreeRenderer
@@ -710,6 +711,10 @@ class Evaluator:
 
         reg = AgentRegistry()
         agent_run = AgentRunner()
+        plan_executor = PlanExecutor(
+            registry=reg,
+            runner=agent_run,
+        )
         llm_run = LLMRunner()
         tool_run = ToolRunner()
         fake_llm = FakeLLMClient()
@@ -732,7 +737,15 @@ class Evaluator:
             )
         )
         # 注册总管Supervisor
-        reg.register(SupervisorAgent(registry=reg, runner=agent_run))
+        reg.register(
+            SupervisorAgent(
+                registry=reg,
+                runner=agent_run,
+                plan_executor=plan_executor,
+                llm_client=fake_llm,
+                llm_runner=llm_run,
+            )
+        )
 
         # 组装服务
         svc = LifeCutService(registry=reg, agent_runner=agent_run, memory_store=mem_store)

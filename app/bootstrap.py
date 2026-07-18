@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from app.services.lifecut_service import LifeCutService
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
+from app.harness.plan_executor import PlanExecutor
 from app.tools.tool_runner import ToolRunner
 from app.harness.llm_runner import LLMRunner
 from app.core.llm import LLMClient
@@ -51,8 +52,12 @@ def build_container(
         else MemoryStore(base_dir=memory_base_dir)
     )
 
-    # 4. Agent注册表
+    # 4. Agent注册表与计划执行器
     registry = AgentRegistry()
+    plan_executor = PlanExecutor(
+        registry=registry,
+        runner=agent_runner,
+    )
 
     # 5. 实例化三个业务子Agent
     nutrition_agent = NutritionAgent(
@@ -83,7 +88,10 @@ def build_container(
     # 6. 创建并注册顶层调度总管Agent
     supervisor_agent = SupervisorAgent(
         registry=registry,
-        runner=agent_runner
+        runner=agent_runner,
+        plan_executor=plan_executor,
+        llm_client=actual_llm_client,
+        llm_runner=llm_runner,
     )
     registry.register(supervisor_agent)
 

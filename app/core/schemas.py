@@ -43,6 +43,20 @@ class AgentResult(BaseModel):
     request_id: str | None = None
 
 
+class AgentTask(BaseModel):
+    task_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+    content: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+    intent_hint: str | None = None
+    source: str = "chat"
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class NutritionAdvice(BaseModel):
     summary: str
     bmi: float | None = None
@@ -75,9 +89,20 @@ class WorkoutAdvice(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class PlanStep(BaseModel):
+    step_id: str
+    agent_name: str
+    input_source: str = "task.content"
+    depends_on: list[str] = Field(default_factory=list)
+    on_failure: str = "continue"
+
+
 class SupervisorPlan(BaseModel):
     selected_agents: list[str] = Field(default_factory=list)
+    steps: list[PlanStep] = Field(default_factory=list)
+    dependencies: dict[str, list[str]] = Field(default_factory=dict)
     reason: str
+    max_steps: int = 5
 
 
 class SupervisorSummary(BaseModel):

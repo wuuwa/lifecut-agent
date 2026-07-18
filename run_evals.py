@@ -1,6 +1,7 @@
 from app.agents.checkin import CheckInAgent
 from app.core.schemas import UserProfile, AgentContext
 from app.harness.llm_runner import LLMRunner
+from app.harness.plan_executor import PlanExecutor
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
 from app.agents.nutrition import NutritionAgent
@@ -28,6 +29,10 @@ def main():
 
     # 2. 创建运行调度器
     runner = AgentRunner()
+    plan_executor = PlanExecutor(
+        registry=registry,
+        runner=runner,
+    )
 
     # 3. 实例化并注册饮食智能体
     # 先创建执行器与模拟客户端
@@ -68,7 +73,13 @@ def main():
     )
 
     # 5. 实例化总管调度智能体，注入注册表与运行器，再注册
-    supervisor_agent = SupervisorAgent(registry=registry, runner=runner)
+    supervisor_agent = SupervisorAgent(
+        registry=registry,
+        runner=runner,
+        plan_executor=plan_executor,
+        llm_client=fake_llm,
+        llm_runner=llm_runner,
+    )
     registry.register(supervisor_agent)
 
     # 6. 创建用户画像
