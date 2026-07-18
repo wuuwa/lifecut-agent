@@ -4,6 +4,7 @@ from app.harness.llm_runner import LLMRunner
 from app.harness.plan_executor import PlanExecutor
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
+from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink
 from app.agents.nutrition import NutritionAgent
 from app.agents.workout import WorkoutAgent
 from app.agents.supervisor import SupervisorAgent
@@ -18,8 +19,20 @@ from app.agents.weekly_review import WeeklyReviewAgent
 
 
 def main():
+    policy = ExecutionPolicy()
+    trace_sink = TraceSink()
+    error_model = ErrorModel()
+    event_emitter = EventEmitter()
+    budget = RuntimeBudget()
+
     # 全局工具执行调度器
-    tool_runner = ToolRunner()
+    tool_runner = ToolRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
     # 实例化打卡解析工具
     checkin_parser_tool = CheckInParserTool()
     progress_metrics_tool = ProgressMetricsTool()
@@ -28,10 +41,18 @@ def main():
     registry = AgentRegistry()
 
     # 2. 创建运行调度器
-    runner = AgentRunner()
+    runner = AgentRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
     plan_executor = PlanExecutor(
         registry=registry,
         runner=runner,
+        policy=policy,
+        event_emitter=event_emitter,
     )
 
     # 3. 实例化并注册饮食智能体
@@ -39,7 +60,13 @@ def main():
     from app.harness.llm_runner import LLMRunner
     from app.evals.evaluator import FakeLLMClient
 
-    llm_runner = LLMRunner()
+    llm_runner = LLMRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
     fake_llm = FakeLLMClient()
 
     # 注册时完整传参

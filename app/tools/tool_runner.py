@@ -2,12 +2,35 @@ import uuid
 import time
 from datetime import datetime
 from typing import Optional, Dict, Any
+
 from app.tools.base import BaseTool
 from app.core.schemas import ToolResult, ToolTrace
+from app.core.errors import TimeoutError, ToolExecutionError
+from app.core.runtime import (
+    ErrorModel,
+    EventEmitter,
+    ExecutionPolicy,
+    RuntimeBudget,
+    TraceSink,
+    sleep_before_retry,
+)
+
 
 class ToolRunner:
-    def __init__(self):
-        self.traces: list[ToolTrace] = []
+    def __init__(
+        self,
+        policy: ExecutionPolicy | None = None,
+        trace_sink: TraceSink | None = None,
+        error_model: ErrorModel | None = None,
+        event_emitter: EventEmitter | None = None,
+        budget: RuntimeBudget | None = None,
+    ):
+        self.policy = policy or ExecutionPolicy()
+        self.trace_sink = trace_sink or TraceSink()
+        self.error_model = error_model or ErrorModel()
+        self.event_emitter = event_emitter or EventEmitter()
+        self.budget = budget or RuntimeBudget()
+        self.traces = self.trace_sink.tool_traces
 
     def run(
         self,
@@ -21,16 +44,76 @@ class ToolRunner:
         start_dt = datetime.now()
         start_perf = time.perf_counter()
         meta = metadata if metadata is not None else {}
+        success_flag = False
+        err_info = None
+
+        self.event_emitter.emit(
+            "step_started",
+            request_id=request_id,
+            trace_id=trace_id,
+            parent_trace_id=parent_trace_id,
+            name=tool.name,
+            kind="tool",
+            attempt=1,
+            metadata=meta,
+        )
 
         try:
-            output = tool.execute(**kwargs)
-            res = ToolResult(
-                tool_name=tool.name,
-                success=True,
-                data=output
+            self.budget.consume(
+                request_id,
+                "tool",
+                self.policy.max_tool_calls,
             )
-            success_flag = True
-            err_info = None
+
+            for attempt in range(1, self.policy.max_retries + 2):
+                try:
+                    attempt_start = time.perf_counter()
+                    output = tool.execute(**kwargs)
+                    elapsed_seconds = time.perf_counter() - attempt_start
+
+                    if elapsed_seconds > self.policy.timeout_seconds:
+                        raise TimeoutError(
+                            f"Tool {tool.name} 超时：{elapsed_seconds:.2f}s"
+                        )
+
+                    res = ToolResult(
+                        tool_name=tool.name,
+                        success=True,
+                        data=output
+                    )
+                    success_flag = True
+                    err_info = None
+                    break
+                except Exception as exc:
+                    wrapped_exc = (
+                        exc
+                        if isinstance(exc, TimeoutError)
+                        else ToolExecutionError(str(exc))
+                    )
+
+                    if attempt <= self.policy.max_retries:
+                        self.event_emitter.emit(
+                            "step_retried",
+                            request_id=request_id,
+                            trace_id=trace_id,
+                            parent_trace_id=parent_trace_id,
+                            name=tool.name,
+                            kind="tool",
+                            attempt=attempt,
+                            metadata=meta,
+                            error=self.error_model.normalize(
+                                wrapped_exc,
+                                kind="tool",
+                                retryable=True,
+                            ),
+                        )
+                        sleep_before_retry(
+                            self.policy.retry_backoff,
+                            attempt,
+                        )
+                        continue
+
+                    raise wrapped_exc
         except Exception as exc:
             err_info = str(exc)
             res = ToolResult(
@@ -58,14 +141,26 @@ class ToolRunner:
             metadata=meta,
             request_id=request_id
         )
-        self.traces.append(trace_item)
+        self.trace_sink.append_tool(trace_item)
+
+        self.event_emitter.emit(
+            "step_succeeded" if success_flag else "step_failed",
+            request_id=request_id,
+            trace_id=trace_id,
+            parent_trace_id=parent_trace_id,
+            name=tool.name,
+            kind="tool",
+            metadata=meta,
+            error=self.error_model.normalize(
+                Exception(err_info),
+                kind="tool",
+                retryable=False,
+            ) if err_info else None,
+        )
 
         return res
 
 
     def get_traces(self, request_id: str) -> list:
-        return [
-            trace for trace in self.traces
-            if trace.request_id == request_id
-        ]
+        return self.trace_sink.get_tool_traces(request_id)
 

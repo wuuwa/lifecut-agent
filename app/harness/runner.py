@@ -3,15 +3,36 @@ import uuid
 from datetime import datetime
 
 from app.core.schemas import AgentResult, AgentTrace
+from app.core.errors import TimeoutError
+from app.core.runtime import (
+    ErrorModel,
+    EventEmitter,
+    ExecutionPolicy,
+    RuntimeBudget,
+    TraceSink,
+    sleep_before_retry,
+)
 from app.harness.guardrails import SafetyGuardrails
 
 
 class AgentRunner:
 
 
-    def __init__(self):
+    def __init__(
+        self,
+        policy: ExecutionPolicy | None = None,
+        trace_sink: TraceSink | None = None,
+        error_model: ErrorModel | None = None,
+        event_emitter: EventEmitter | None = None,
+        budget: RuntimeBudget | None = None,
+    ):
         self.guardrails = SafetyGuardrails()
-        self.traces: list[AgentTrace] = []
+        self.policy = policy or ExecutionPolicy()
+        self.trace_sink = trace_sink or TraceSink()
+        self.error_model = error_model or ErrorModel()
+        self.event_emitter = event_emitter or EventEmitter()
+        self.budget = budget or RuntimeBudget()
+        self.traces = self.trace_sink.agent_traces
 
     def _collect_text(self, value) -> str:
         """递归从字典/列表/字符串中提取全部文本内容"""
@@ -53,6 +74,7 @@ class AgentRunner:
         trace_id = str(uuid.uuid4())
         if parent_trace_id is None:
             parent_trace_id = context.current_trace_id
+        is_root_run = parent_trace_id is None
         # 2. 记录开始时间字符串（可读时间）
         started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         # 3. 记录时间戳，用于计算耗时
@@ -66,20 +88,87 @@ class AgentRunner:
         old_trace_id = context.current_trace_id
         context.current_trace_id = trace_id
 
+        trace_metadata = metadata or {}
+
+        if is_root_run:
+            self.event_emitter.emit(
+                "run_started",
+                request_id=context.request_id,
+                trace_id=trace_id,
+                name=agent.name,
+                kind="agent",
+                metadata=trace_metadata,
+            )
+
+        self.event_emitter.emit(
+            "step_started",
+            request_id=context.request_id,
+            trace_id=trace_id,
+            parent_trace_id=parent_trace_id,
+            name=agent.name,
+            kind="agent",
+            attempt=1,
+            metadata=trace_metadata,
+        )
+
         try:
-            print(f"Running agent: {agent.name}")
-            # 执行智能体
-            result = agent.run(task=task, context=context)
-            # 给返回结果绑定trace_id
-            result.trace_id = trace_id
-            success = result.success
-            error = result.error
+            self.budget.consume(
+                context.request_id,
+                "agent",
+                self.policy.max_agent_calls,
+            )
 
-            result = self._apply_guardrails(result)
-            result.request_id = context.request_id
+            last_exception = None
+            for attempt in range(1, self.policy.max_retries + 2):
+                try:
+                    print(f"Running agent: {agent.name}")
+                    attempt_start = time.perf_counter()
+                    result = agent.run(task=task, context=context)
+                    elapsed_seconds = time.perf_counter() - attempt_start
 
+                    if elapsed_seconds > self.policy.timeout_seconds:
+                        raise TimeoutError(
+                            f"Agent {agent.name} 超时：{elapsed_seconds:.2f}s"
+                        )
 
+                    # 给返回结果绑定trace_id
+                    result.trace_id = trace_id
+                    success = result.success
+                    error = result.error
 
+                    result = self._apply_guardrails(result)
+                    result.request_id = context.request_id
+                    last_exception = None
+                    break
+                except Exception as exc:
+                    last_exception = exc
+
+                    if attempt <= self.policy.max_retries:
+                        self.event_emitter.emit(
+                            "step_retried",
+                            request_id=context.request_id,
+                            trace_id=trace_id,
+                            parent_trace_id=parent_trace_id,
+                            name=agent.name,
+                            kind="agent",
+                            attempt=attempt,
+                            metadata=trace_metadata,
+                            error=self.error_model.normalize(
+                                exc,
+                                kind="agent",
+                                retryable=True,
+                            ),
+                        )
+                        sleep_before_retry(
+                            self.policy.retry_backoff,
+                            attempt,
+                        )
+                        continue
+
+                    raise exc
+
+            if last_exception is not None:
+                raise last_exception
         except Exception as e:
             # 捕获异常，构造失败结果
             success = False
@@ -101,8 +190,6 @@ class AgentRunner:
             ended_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
             end_time = time.perf_counter()
             duration_ms = (end_time - start_time) * 1000
-
-            trace_metadata = metadata or {}
 
             if agent.name == "supervisor_agent":
                 supervisor_plan = context.memory.get("last_supervisor_plan")
@@ -127,13 +214,45 @@ class AgentRunner:
                 request_id = context.request_id
             )
             # 存入追踪列表
-            self.traces.append(trace)
+            self.trace_sink.append_agent(trace)
+
+            event_type = "step_succeeded" if success else "step_failed"
+            self.event_emitter.emit(
+                event_type,
+                request_id=context.request_id,
+                trace_id=trace_id,
+                parent_trace_id=parent_trace_id,
+                name=agent.name,
+                kind="agent",
+                metadata=trace_metadata,
+                error=self.error_model.normalize(
+                    Exception(error),
+                    kind="agent",
+                    retryable=False,
+                ) if error else None,
+            )
+
+            if is_root_run:
+                self.event_emitter.emit(
+                    "run_completed",
+                    request_id=context.request_id,
+                    trace_id=trace_id,
+                    name=agent.name,
+                    kind="agent",
+                    metadata={
+                        **trace_metadata,
+                        "success": success,
+                        "duration_ms": duration_ms,
+                    },
+                    error=self.error_model.normalize(
+                        Exception(error),
+                        kind="agent",
+                        retryable=False,
+                    ) if error else None,
+                )
 
         print(f"Agent finished: {agent.name}")
         return result
 
     def get_traces(self, request_id: str) -> list:
-        return [
-            trace for trace in self.traces
-            if trace.request_id == request_id
-        ]
+        return self.trace_sink.get_agent_traces(request_id)

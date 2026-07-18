@@ -6,8 +6,10 @@ from app.harness.runner import AgentRunner
 from app.harness.plan_executor import PlanExecutor
 from app.tools.tool_runner import ToolRunner
 from app.harness.llm_runner import LLMRunner
+from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink
 from app.core.llm import LLMClient
 from app.harness.memory_store import MemoryStore
+from app.harness.sqlite_checkpoint_store import SQLiteCheckpointStore
 
 from app.agents.nutrition import NutritionAgent
 from app.agents.workout import WorkoutAgent
@@ -27,6 +29,10 @@ class AppContainer:
     agent_runner: AgentRunner
     tool_runner: ToolRunner
     llm_runner: LLMRunner
+    policy: ExecutionPolicy
+    trace_sink: TraceSink
+    event_emitter: EventEmitter
+    checkpoint_store: SQLiteCheckpointStore
 
 
 def build_container(
@@ -35,31 +41,60 @@ def build_container(
     memory_store=None,
 ) -> AppContainer:
 
-    # 1. 初始化LLM客户端，支持外部注入FakeLLM用于测试
-    actual_llm_client = llm_client or LLMClient()
-    llm_runner = LLMRunner()
+    # 1. 初始化共享Runtime组件
+    policy = ExecutionPolicy()
+    trace_sink = TraceSink()
+    error_model = ErrorModel()
+    event_emitter = EventEmitter()
+    budget = RuntimeBudget()
+    checkpoint_store = SQLiteCheckpointStore()
 
-    # 2. 工具执行器 + 打卡解析工具
-    tool_runner = ToolRunner()
+    # 2. 初始化LLM客户端，支持外部注入FakeLLM用于测试
+    actual_llm_client = llm_client or LLMClient()
+    llm_runner = LLMRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
+
+    # 3. 工具执行器 + 打卡解析工具
+    tool_runner = ToolRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
     checkin_parser_tool = CheckInParserTool()
     progress_metrics_tool = ProgressMetricsTool()
 
-    # 3. Agent运行调度器 + 记忆存储
-    agent_runner = AgentRunner()
+    # 4. Agent运行调度器 + 记忆存储
+    agent_runner = AgentRunner(
+        policy=policy,
+        trace_sink=trace_sink,
+        error_model=error_model,
+        event_emitter=event_emitter,
+        budget=budget,
+    )
     actual_memory_store = (
         memory_store
         if memory_store is not None
         else MemoryStore(base_dir=memory_base_dir)
     )
 
-    # 4. Agent注册表与计划执行器
+    # 5. Agent注册表与计划执行器
     registry = AgentRegistry()
     plan_executor = PlanExecutor(
         registry=registry,
         runner=agent_runner,
+        policy=policy,
+        checkpoint_store=checkpoint_store,
+        event_emitter=event_emitter,
     )
 
-    # 5. 实例化三个业务子Agent
+    # 6. 实例化业务子Agent
     nutrition_agent = NutritionAgent(
         llm_client=actual_llm_client,
         llm_runner=llm_runner
@@ -85,7 +120,7 @@ def build_container(
     registry.register(progress_agent)
     registry.register(weekly_review_agent)
 
-    # 6. 创建并注册顶层调度总管Agent
+    # 7. 创建并注册顶层调度总管Agent
     supervisor_agent = SupervisorAgent(
         registry=registry,
         runner=agent_runner,
@@ -95,7 +130,7 @@ def build_container(
     )
     registry.register(supervisor_agent)
 
-    # 7. 组装顶层业务Service
+    # 8. 组装顶层业务Service
     life_cut_service = LifeCutService(
         registry=registry,
         agent_runner=agent_runner,
@@ -108,5 +143,9 @@ def build_container(
         registry=registry,
         agent_runner=agent_runner,
         tool_runner=tool_runner,
-        llm_runner=llm_runner
+        llm_runner=llm_runner,
+        policy=policy,
+        trace_sink=trace_sink,
+        event_emitter=event_emitter,
+        checkpoint_store=checkpoint_store,
     )
