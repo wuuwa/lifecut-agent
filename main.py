@@ -22,7 +22,7 @@ if __name__ == "__main__":
         weekly_workout_days=3,
         injuries=[]
     )
-    task_text = "早餐吃了两个包子和一杯豆浆，今天体重73.8kg，晚上散步30分钟，帮我打卡"
+    task_text = "帮我做本周总结，并给出下周计划"
 
     # 直接调用容器内Service执行任务
     res = container.service.handle(task=task_text, user_profile=user)

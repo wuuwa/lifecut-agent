@@ -842,6 +842,8 @@ class Evaluator:
             "nutrition_agent",
             "workout_agent",
             "checkin_agent",
+            "progress_agent",
+            "weekly_review_agent",
             "supervisor_agent"
         ]
         passed = (

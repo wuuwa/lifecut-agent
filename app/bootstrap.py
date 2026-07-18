@@ -13,6 +13,9 @@ from app.agents.workout import WorkoutAgent
 from app.agents.checkin import CheckInAgent
 from app.tools.checkin_parser import CheckInParserTool
 from app.agents.supervisor import SupervisorAgent
+from app.agents.progress import ProgressAgent
+from app.tools.progress_metrics import ProgressMetricsTool
+from app.agents.weekly_review import WeeklyReviewAgent
 
 
 @dataclass
@@ -37,6 +40,7 @@ def build_container(
     # 2. 工具执行器 + 打卡解析工具
     tool_runner = ToolRunner()
     checkin_parser_tool = CheckInParserTool()
+    progress_metrics_tool = ProgressMetricsTool()
 
     # 3. Agent运行调度器 + 记忆存储
     agent_runner = AgentRunner()
@@ -55,11 +59,21 @@ def build_container(
         tool_runner=tool_runner,
         parser_tool=checkin_parser_tool
     )
+    progress_agent = ProgressAgent(
+        tool_runner=tool_runner,
+        metrics_tool=progress_metrics_tool,
+    )
+    weekly_review_agent = WeeklyReviewAgent(
+        llm_client=actual_llm_client,
+        llm_runner=llm_runner,
+    )
 
     # 先注册子Agent，再创建Supervisor总管
     registry.register(nutrition_agent)
     registry.register(workout_agent)
     registry.register(checkin_agent)
+    registry.register(progress_agent)
+    registry.register(weekly_review_agent)
 
     # 6. 创建并注册顶层调度总管Agent
     supervisor_agent = SupervisorAgent(

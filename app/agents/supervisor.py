@@ -17,10 +17,27 @@ class SupervisorAgent(BaseAgent):
 
         has_food_keyword = any(word in task_lower for word in ["饮食", "吃", "热量", "餐", "早餐", "午餐", "晚餐"])
         has_exercise_keyword = any(word in task_lower for word in ["运动", "训练", "跑步", "健身"])
+        has_progress_keyword = any(
+            word in task_lower
+            for word in ["趋势", "进度", "变化", "复盘", "最近效果", "平台期"]
+        )
         has_checkin_keyword = any(word in task_lower for word in ["打卡", "今天", "记录", "体重"])
+        has_weekly_review_keyword = any(
+            word in task_lower
+            for word in ["周报", "周复盘", "本周总结", "下周计划"]
+        )
 
         # 先基础路由
-        if has_food_keyword and not has_exercise_keyword and not has_checkin_keyword:
+        if has_weekly_review_keyword:
+            selected_agents = [
+                "progress_agent",
+                "weekly_review_agent",
+            ]
+            reason = "用户请求每周复盘，先计算进度，再生成下周调整方案"
+        elif has_progress_keyword:
+            selected_agents = ["progress_agent"]
+            reason = "用户提问包含进度、趋势或复盘相关关键词，仅调用进度分析智能体"
+        elif has_food_keyword and not has_exercise_keyword and not has_checkin_keyword:
             selected_agents = ["nutrition_agent"]
             reason = "用户提问包含饮食相关关键词，仅调用饮食分析智能体"
         elif has_exercise_keyword and not has_food_keyword and not has_checkin_keyword:

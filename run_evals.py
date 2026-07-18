@@ -9,6 +9,9 @@ from app.agents.supervisor import SupervisorAgent
 from app.evals.evaluator import Evaluator
 from app.tools.checkin_parser import CheckInParserTool
 from app.tools.tool_runner import ToolRunner
+from app.agents.progress import ProgressAgent
+from app.tools.progress_metrics import ProgressMetricsTool
+from app.agents.weekly_review import WeeklyReviewAgent
 
 
 
@@ -18,6 +21,7 @@ def main():
     tool_runner = ToolRunner()
     # 实例化打卡解析工具
     checkin_parser_tool = CheckInParserTool()
+    progress_metrics_tool = ProgressMetricsTool()
 
     # 1. 创建注册中心
     registry = AgentRegistry()
@@ -48,6 +52,18 @@ def main():
         CheckInAgent(
             tool_runner=tool_runner,
             parser_tool=checkin_parser_tool
+        )
+    )
+    registry.register(
+        ProgressAgent(
+            tool_runner=tool_runner,
+            metrics_tool=progress_metrics_tool,
+        )
+    )
+    registry.register(
+        WeeklyReviewAgent(
+            llm_client=fake_llm,
+            llm_runner=llm_runner,
         )
     )
 

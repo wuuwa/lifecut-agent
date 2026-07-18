@@ -149,3 +149,32 @@ class ChatRequest(BaseModel):
     task: str = Field(min_length=1, max_length=2000)
     user_profile: UserProfile
 
+class ProgressMetrics(BaseModel):
+    log_days: int
+    weight_entries: int
+    start_weight_kg: float | None = None
+    latest_weight_kg: float | None = None
+    weight_change_kg: float | None = None
+    period_days: int | None = None
+    weekly_rate_kg: float | None = None
+    trend: str
+    data_quality: str = "insufficient"
+
+
+class ProgressReport(BaseModel):
+    summary: str
+    metrics: ProgressMetrics
+    observations: list[str] = Field(default_factory=list)
+    next_actions: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+class WeeklyReviewReport(BaseModel):
+    summary: str
+    data_quality: str
+    reviewed_log_days: int
+    progress_summary: str
+    nutrition_adjustment: str
+    workout_adjustment: str
+    next_week_focus: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
