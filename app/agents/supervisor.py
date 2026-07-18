@@ -72,6 +72,7 @@ class SupervisorAgent(BaseAgent):
 
         # 逐个执行选中的智能体，收集结果
         results = {}
+        result_messages = []
         for agent_name in plan.selected_agents:
             # 从注册中心取出智能体
             sub_agent = self.registry.get(agent_name)
@@ -86,24 +87,31 @@ class SupervisorAgent(BaseAgent):
             # 转字典存入汇总容器
             results[agent_name] = sub_result.model_dump()
 
+            if sub_result.success:
+                result_messages.append(sub_result.message)
+            else:
+                result_messages.append(
+                    f"{agent_name} 执行失败：{sub_result.error}"
+                )
+
         # 拼接汇总结束语
-        agent_names_text = "、".join(plan.selected_agents)
-        final_msg = f"已根据你的需求调度 {agent_names_text} 完成分析，详情查看对应方案结果"
+        final_message = "\n\n".join(result_messages)
 
         # 组装汇总对象
         summary = SupervisorSummary(
             plan=plan,
             results=results,
-            final_message=final_msg,
+            final_message=final_message,
         )
 
         # 封装顶层返回
         return AgentResult(
             agent_name=self.name,
-            success=True,
-            message=f"调度决策完成：{plan.reason}",
-            data={
-                "summary": summary.model_dump()
-            },
-            request_id=context.request_id
+            success=all(
+                item.get("success", False)
+                for item in results.values()
+            ),
+            message=final_message,
+            data={"summary": summary.model_dump()},
+            request_id=context.request_id,
         )

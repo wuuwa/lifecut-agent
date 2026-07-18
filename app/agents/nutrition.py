@@ -89,8 +89,9 @@ class NutritionAgent(BaseAgent):
         return AgentResult(
             agent_name=self.name,
             success=True,
-            message="饮食分析初步计算完成",
+            message=advice.summary,
             data={
                 "advice": advice.model_dump(),
-            }
+            },
+            request_id = context.request_id,
         )

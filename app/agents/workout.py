@@ -59,8 +59,9 @@ class WorkoutAgent(BaseAgent):
         return AgentResult(
             agent_name=self.name,
             success=True,
-            message="运动训练方案初步生成完成",
+            message=advice.summary,
             data={
                 "advice": advice.model_dump()
-            }
+            },
+            request_id=context.request_id,
         )

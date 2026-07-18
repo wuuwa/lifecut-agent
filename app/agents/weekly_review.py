@@ -107,7 +107,7 @@ class WeeklyReviewAgent(BaseAgent):
         return AgentResult(
             agent_name=self.name,
             success=True,
-            message="每周复盘完成",
+            message=report.summary,
             data={"report": report.model_dump()},
             request_id=context.request_id,
         )

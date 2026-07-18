@@ -89,11 +89,12 @@ class CheckInAgent(BaseAgent):
         return AgentResult(
             agent_name=self.name,
             success=True,
-            message=f"每日打卡{operation}完成",
+            message=checkin_summary.summary,
             data={
                 "checkin": checkin_summary.model_dump(),
                 "daily_log": saved_log,
                 "operation": operation
-            }
+            },
+            request_id=context.request_id,
         )
 

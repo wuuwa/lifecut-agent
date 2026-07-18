@@ -149,6 +149,18 @@ class ChatRequest(BaseModel):
     task: str = Field(min_length=1, max_length=2000)
     user_profile: UserProfile
 
+class UserTaskRequest(BaseModel):
+    task: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+
+class CheckInRequest(BaseModel):
+    text: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+
 class ProgressMetrics(BaseModel):
     log_days: int
     weight_entries: int
@@ -177,4 +189,6 @@ class WeeklyReviewReport(BaseModel):
     workout_adjustment: str
     next_week_focus: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+
 

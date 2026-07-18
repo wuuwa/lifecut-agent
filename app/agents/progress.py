@@ -106,7 +106,7 @@ class ProgressAgent(BaseAgent):
         return AgentResult(
             agent_name=self.name,
             success=True,
-            message="进度分析完成",
+            message=report.summary,
             data={"report": report.model_dump()},
             request_id=context.request_id,
         )
