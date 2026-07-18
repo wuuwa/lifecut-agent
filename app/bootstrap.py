@@ -30,7 +30,8 @@ class AppContainer:
 
 def build_container(
     llm_client=None,
-    memory_base_dir: str = "runs/memory"
+    memory_base_dir: str = "runs/memory",
+    memory_store=None,
 ) -> AppContainer:
 
     # 1. 初始化LLM客户端，支持外部注入FakeLLM用于测试
@@ -44,7 +45,11 @@ def build_container(
 
     # 3. Agent运行调度器 + 记忆存储
     agent_runner = AgentRunner()
-    memory_store = MemoryStore(base_dir=memory_base_dir)
+    actual_memory_store = (
+        memory_store
+        if memory_store is not None
+        else MemoryStore(base_dir=memory_base_dir)
+    )
 
     # 4. Agent注册表
     registry = AgentRegistry()
@@ -86,7 +91,7 @@ def build_container(
     life_cut_service = LifeCutService(
         registry=registry,
         agent_runner=agent_runner,
-        memory_store=memory_store
+        memory_store=actual_memory_store,
     )
 
     # 打包所有组件进入容器返回

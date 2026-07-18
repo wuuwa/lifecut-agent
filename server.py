@@ -1,7 +1,13 @@
 from app.api import create_app
 from app.bootstrap import build_container
+from app.harness.sqlite_memory_store import SQLiteMemoryStore
 
-# 一次性组装全量依赖
-container = build_container()
-# 注入真实业务服务，生成FastAPI应用
+memory_store = SQLiteMemoryStore(
+    db_path="runs/lifecut.db",
+)
+
+container = build_container(
+    memory_store=memory_store,
+)
+
 app = create_app(container.service)

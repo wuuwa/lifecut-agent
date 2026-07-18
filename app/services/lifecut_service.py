@@ -2,7 +2,7 @@ from typing import Dict
 from uuid import uuid4
 
 from app.core.schemas import UserProfile, AgentResult, AgentContext
-from app.harness.memory_store import MemoryStore
+from app.core.ports import MemoryRepository
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
 
@@ -13,7 +13,7 @@ class LifeCutService:
         self,
         registry: AgentRegistry,
         agent_runner: AgentRunner,
-        memory_store: MemoryStore
+        memory_store: MemoryRepository
     ):
         self.registry = registry
         self.agent_runner = agent_runner
