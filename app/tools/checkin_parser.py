@@ -1,7 +1,18 @@
 import re
 
+from pydantic import BaseModel
+
 from app.core.schemas import DailyLog
 from app.tools.base import BaseTool
+
+
+class CheckInParserInput(BaseModel):
+    text: str
+    date: str
+
+
+class CheckInParserOutput(DailyLog):
+    pass
 
 
 def parse_daily_log(text: str, date: str) -> DailyLog:
@@ -47,6 +58,10 @@ def parse_daily_log(text: str, date: str) -> DailyLog:
 class CheckInParserTool(BaseTool):
     name = "checkin_parser_tool"
     description = "从每日打卡文本中提取体重、饮食和运动记录"
+    input_model = CheckInParserInput
+    output_model = CheckInParserOutput
+    risk_level = "low"
+    allowed_agents = {"checkin_agent"}
 
     def execute(self, **kwargs) -> dict:
         daily_log = parse_daily_log(

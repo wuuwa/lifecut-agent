@@ -7,6 +7,7 @@ from app.core.schemas import (
     SupervisorSummary,
     SupervisorPlan,
 )
+from app.harness.guardrails import PlanGuardrail
 
 
 class SupervisorAgent(BaseAgent):
@@ -26,6 +27,7 @@ class SupervisorAgent(BaseAgent):
         self.plan_executor = plan_executor
         self.llm_client = llm_client
         self.llm_runner = llm_runner
+        self.plan_guardrail = PlanGuardrail()
 
     def plan(self, task: str) -> SupervisorPlan:
         return self._plan_by_keywords(task)
@@ -313,10 +315,27 @@ class SupervisorAgent(BaseAgent):
 
         # 生成调度方案
         plan = self.plan_task(agent_task, context)
+        plan_guardrail_res = self.plan_guardrail.check(plan)
+
+        if not plan_guardrail_res.passed:
+            return AgentResult(
+                agent_name=self.name,
+                success=False,
+                message="调度计划安全校验失败",
+                data={
+                    "plan": plan.model_dump(),
+                    "plan_guardrail": plan_guardrail_res.model_dump(),
+                },
+                error="；".join(plan_guardrail_res.violations),
+                request_id=context.request_id,
+            )
 
         # 存入memory供runner写入trace metadata
         try:
-            context.memory["last_supervisor_plan"] = plan.model_dump()
+            context.memory["last_supervisor_plan"] = {
+                **plan.model_dump(),
+                "guardrail": plan_guardrail_res.model_dump(),
+            }
         except AttributeError:
             context.memory["last_supervisor_plan"] = plan.dict()
 

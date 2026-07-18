@@ -12,7 +12,7 @@ from app.core.runtime import (
     TraceSink,
     sleep_before_retry,
 )
-from app.harness.guardrails import SafetyGuardrails
+from app.harness.guardrails import InputGuardrail, OutputGuardrail, SafetyGuardrails
 
 
 class AgentRunner:
@@ -27,6 +27,8 @@ class AgentRunner:
         budget: RuntimeBudget | None = None,
     ):
         self.guardrails = SafetyGuardrails()
+        self.input_guardrail = InputGuardrail()
+        self.output_guardrail = OutputGuardrail()
         self.policy = policy or ExecutionPolicy()
         self.trace_sink = trace_sink or TraceSink()
         self.error_model = error_model or ErrorModel()
@@ -54,7 +56,7 @@ class AgentRunner:
     def _apply_guardrails(self, result: AgentResult) -> AgentResult:
         # 拼接message + data内所有文本，做整体安全扫描
         all_text = result.message + " " + self._collect_text(result.data)
-        guardrail_res = self.guardrails.check_text(all_text)
+        guardrail_res = self.output_guardrail.check(all_text)
 
         # 写入校验结果到data
         try:
@@ -112,6 +114,21 @@ class AgentRunner:
         )
 
         try:
+            input_guardrail_res = self.input_guardrail.check(
+                task,
+                user_profile=context.user_profile,
+            )
+            trace_metadata = {
+                **trace_metadata,
+                "input_guardrail": input_guardrail_res.model_dump(),
+            }
+
+            if not input_guardrail_res.passed:
+                raise ValueError(
+                    "输入安全校验失败："
+                    + "；".join(input_guardrail_res.violations)
+                )
+
             self.budget.consume(
                 context.request_id,
                 "agent",

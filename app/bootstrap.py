@@ -5,6 +5,7 @@ from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
 from app.harness.plan_executor import PlanExecutor
 from app.tools.tool_runner import ToolRunner
+from app.tools.tool_policy import ToolPolicy
 from app.harness.llm_runner import LLMRunner
 from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink
 from app.core.llm import LLMClient
@@ -60,15 +61,19 @@ def build_container(
     )
 
     # 3. 工具执行器 + 打卡解析工具
+    checkin_parser_tool = CheckInParserTool()
+    progress_metrics_tool = ProgressMetricsTool()
+    tool_policy = ToolPolicy()
+    tool_policy.register(checkin_parser_tool)
+    tool_policy.register(progress_metrics_tool)
     tool_runner = ToolRunner(
         policy=policy,
         trace_sink=trace_sink,
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        tool_policy=tool_policy,
     )
-    checkin_parser_tool = CheckInParserTool()
-    progress_metrics_tool = ProgressMetricsTool()
 
     # 4. Agent运行调度器 + 记忆存储
     agent_runner = AgentRunner(

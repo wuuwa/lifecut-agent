@@ -11,6 +11,7 @@ from app.agents.supervisor import SupervisorAgent
 from app.evals.evaluator import Evaluator
 from app.tools.checkin_parser import CheckInParserTool
 from app.tools.tool_runner import ToolRunner
+from app.tools.tool_policy import ToolPolicy
 from app.agents.progress import ProgressAgent
 from app.tools.progress_metrics import ProgressMetricsTool
 from app.agents.weekly_review import WeeklyReviewAgent
@@ -26,16 +27,20 @@ def main():
     budget = RuntimeBudget()
 
     # 全局工具执行调度器
+    tool_policy = ToolPolicy()
     tool_runner = ToolRunner(
         policy=policy,
         trace_sink=trace_sink,
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        tool_policy=tool_policy,
     )
     # 实例化打卡解析工具
     checkin_parser_tool = CheckInParserTool()
     progress_metrics_tool = ProgressMetricsTool()
+    tool_policy.register(checkin_parser_tool)
+    tool_policy.register(progress_metrics_tool)
 
     # 1. 创建注册中心
     registry = AgentRegistry()

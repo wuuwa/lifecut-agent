@@ -1,7 +1,17 @@
 from datetime import date
 
+from pydantic import BaseModel
+
 from app.core.schemas import ProgressMetrics
 from app.tools.base import BaseTool
+
+
+class ProgressMetricsInput(BaseModel):
+    daily_logs: list[dict]
+
+
+class ProgressMetricsOutput(ProgressMetrics):
+    pass
 
 def calculate_progress_metrics(
     daily_logs: list[dict],
@@ -86,6 +96,10 @@ def calculate_progress_metrics(
 class ProgressMetricsTool(BaseTool):
     name = "progress_metrics_tool"
     description = "根据历史打卡计算体重变化、周期和趋势指标"
+    input_model = ProgressMetricsInput
+    output_model = ProgressMetricsOutput
+    risk_level = "medium"
+    allowed_agents = {"progress_agent"}
 
     def execute(self, **kwargs) -> dict:
         metrics = calculate_progress_metrics(

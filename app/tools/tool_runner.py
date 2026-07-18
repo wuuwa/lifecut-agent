@@ -14,6 +14,8 @@ from app.core.runtime import (
     TraceSink,
     sleep_before_retry,
 )
+from app.harness.guardrails import ToolGuardrail
+from app.tools.tool_policy import ToolPolicy
 
 
 class ToolRunner:
@@ -24,12 +26,15 @@ class ToolRunner:
         error_model: ErrorModel | None = None,
         event_emitter: EventEmitter | None = None,
         budget: RuntimeBudget | None = None,
+        tool_policy: ToolPolicy | None = None,
     ):
         self.policy = policy or ExecutionPolicy()
         self.trace_sink = trace_sink or TraceSink()
         self.error_model = error_model or ErrorModel()
         self.event_emitter = event_emitter or EventEmitter()
         self.budget = budget or RuntimeBudget()
+        self.tool_policy = tool_policy or ToolPolicy()
+        self.tool_guardrail = ToolGuardrail()
         self.traces = self.trace_sink.tool_traces
 
     def run(
@@ -64,11 +69,38 @@ class ToolRunner:
                 "tool",
                 self.policy.max_tool_calls,
             )
+            called_by = meta.get("called_by")
+            human_confirmed = bool(meta.get("human_confirmed", False))
+            tool_guardrail_res = self.tool_guardrail.check(
+                tool=tool,
+                called_by=called_by,
+                kwargs=kwargs,
+            )
+            meta = {
+                **meta,
+                "tool_guardrail": tool_guardrail_res.model_dump(),
+            }
+            if not tool_guardrail_res.passed:
+                raise ToolExecutionError(
+                    "Tool安全校验失败："
+                    + "；".join(tool_guardrail_res.violations)
+                )
+
+            validated_kwargs = self.tool_policy.validate_call(
+                tool,
+                kwargs,
+                called_by=called_by,
+                human_confirmed=human_confirmed,
+            )
 
             for attempt in range(1, self.policy.max_retries + 2):
                 try:
                     attempt_start = time.perf_counter()
-                    output = tool.execute(**kwargs)
+                    output = tool.execute(**validated_kwargs)
+                    output = self.tool_policy.validate_output(
+                        tool,
+                        output,
+                    )
                     elapsed_seconds = time.perf_counter() - attempt_start
 
                     if elapsed_seconds > self.policy.timeout_seconds:
@@ -87,7 +119,7 @@ class ToolRunner:
                 except Exception as exc:
                     wrapped_exc = (
                         exc
-                        if isinstance(exc, TimeoutError)
+                        if isinstance(exc, (TimeoutError, ToolExecutionError))
                         else ToolExecutionError(str(exc))
                     )
 
