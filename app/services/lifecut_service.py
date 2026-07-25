@@ -14,6 +14,8 @@ from app.core.ports import MemoryRepository
 from app.harness.context_builder import ContextBuilder
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
+from app.harness.memory_manager import MemoryManager
+from app.services.intent_classifier import IntentClassifier
 
 
 
@@ -25,12 +27,22 @@ class LifeCutService:
         memory_store: MemoryRepository,
         context_builder: ContextBuilder | None = None,
         plan_executor=None,
+        intent_classifier: IntentClassifier | None = None,
+        intent_mode: str = "off",
+        memory_manager: MemoryManager | None = None,
     ):
+        if intent_mode not in {"off", "shadow", "assist"}:
+            raise ValueError(
+                "intent_mode 只能是 off、shadow 或 assist"
+            )
         self.registry = registry
         self.agent_runner = agent_runner
         self.memory_store = memory_store
         self.context_builder = context_builder or ContextBuilder()
         self.plan_executor = plan_executor
+        self.intent_classifier = intent_classifier
+        self.intent_mode = intent_mode
+        self.memory_manager = memory_manager
 
     def handle_task(
             self,
@@ -43,6 +55,25 @@ class LifeCutService:
         task.run_id = actual_run_id
         # 1. 加载用户历史记忆
         memory = self.memory_store.load_memory(user_profile.user_id)
+        if self.memory_manager is not None:
+            self.memory_manager.prepare(memory)
+
+        intent_prediction = None
+        if (
+            self.intent_classifier is not None
+            and self.intent_mode != "off"
+        ):
+            intent_prediction = self.intent_classifier.classify(task)
+            task.metadata["intent_prediction"] = (
+                intent_prediction.model_dump()
+            )
+            if (
+                self.intent_mode == "assist"
+                and task.intent_hint is None
+                and intent_prediction.suggested_hint is not None
+            ):
+                task.intent_hint = intent_prediction.suggested_hint
+
         # 2. 构造运行上下文
         context = AgentContext(
             user_profile=user_profile,
@@ -73,11 +104,37 @@ class LifeCutService:
                 "run_id": actual_run_id,
                 "operation_id": task.operation_id,
                 "context_audit": supervisor_context.audit.model_dump(),
+                "intent_prediction": (
+                    intent_prediction.model_dump()
+                    if intent_prediction is not None
+                    else None
+                ),
             }
         )
 
         # 5. 临时任务信息不作为长期用户记忆保存
         context.memory.pop("_current_agent_task", None)
+
+        if self.memory_manager is not None:
+            try:
+                self.memory_manager.commit(
+                    context.memory,
+                    task=task,
+                    result=result,
+                    user_profile=user_profile,
+                    request_id=context.request_id,
+                    run_id=actual_run_id,
+                )
+                result.data["memory_v2"] = {
+                    "updated": True,
+                    "schema_version": 1,
+                }
+            except Exception as exc:
+                # 增量记忆不能推翻已经完成的业务执行。
+                result.data["memory_v2"] = {
+                    "updated": False,
+                    "error": str(exc),
+                }
 
         # 6. 持久化更新后的记忆
         self.memory_store.save_memory(
@@ -98,6 +155,8 @@ class LifeCutService:
             raise RuntimeError("LifeCutService 缺少 PlanExecutor")
 
         memory = self.memory_store.load_memory(user_profile.user_id)
+        if self.memory_manager is not None:
+            self.memory_manager.prepare(memory)
         context = AgentContext(
             user_profile=user_profile,
             memory=memory,

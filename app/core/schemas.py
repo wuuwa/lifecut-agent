@@ -65,6 +65,49 @@ class AgentTask(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+IntentName = Literal[
+    "checkin",
+    "nutrition",
+    "workout",
+    "progress",
+    "weekly_review",
+    "unknown",
+]
+
+
+class IntentPrediction(BaseModel):
+    intents: list[IntentName] = Field(default_factory=list)
+    confidence: float = Field(ge=0.0, le=1.0)
+    ambiguous: bool = False
+    evidence: list[str] = Field(default_factory=list)
+    source: Literal["explicit_hint", "rules", "fallback"]
+    suggested_hint: IntentName | None = None
+    scores: dict[str, float] = Field(default_factory=dict)
+
+
+class RecentInteraction(BaseModel):
+    run_id: str
+    request_id: str
+    task_summary: str
+    intents: list[str] = Field(default_factory=list)
+    selected_agents: list[str] = Field(default_factory=list)
+    success: bool
+    result_summary: str
+    created_at: str
+    expires_at: str
+
+
+class MemoryFact(BaseModel):
+    fact_id: str
+    category: str
+    value: Any
+    source: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    status: Literal["active", "superseded"] = "active"
+    created_at: str
+    updated_at: str
+
+
 class ContextItem(BaseModel):
     item_id: str
     kind: str

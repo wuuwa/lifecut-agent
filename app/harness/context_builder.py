@@ -29,22 +29,46 @@ class ContextBuilder:
             "supervisor_agent": ContextPolicy(
                 policy_name="supervisor_planner_v1",
                 required_kinds={"task", "safety", "agent_result"},
-                optional_kinds={"profile", "previous_plan", "progress", "summary"},
+                optional_kinds={
+                    "profile",
+                    "previous_plan",
+                    "progress",
+                    "summary",
+                    "short_memory",
+                    "long_memory",
+                },
             ),
             "nutrition_agent": ContextPolicy(
                 policy_name="nutrition_context_v1",
                 required_kinds={"task", "profile", "safety"},
-                optional_kinds={"recent_logs", "progress", "previous_plan"},
+                optional_kinds={
+                    "recent_logs",
+                    "progress",
+                    "previous_plan",
+                    "short_memory",
+                    "long_memory",
+                },
             ),
             "workout_agent": ContextPolicy(
                 policy_name="workout_context_v1",
                 required_kinds={"task", "profile", "safety"},
-                optional_kinds={"recent_logs", "progress", "previous_plan"},
+                optional_kinds={
+                    "recent_logs",
+                    "progress",
+                    "previous_plan",
+                    "short_memory",
+                    "long_memory",
+                },
             ),
             "weekly_review_agent": ContextPolicy(
                 policy_name="weekly_review_context_v1",
                 required_kinds={"task", "progress", "agent_result", "previous_plan", "safety"},
-                optional_kinds={"recent_logs", "summary"},
+                optional_kinds={
+                    "recent_logs",
+                    "summary",
+                    "short_memory",
+                    "long_memory",
+                },
             ),
             "replanner": ContextPolicy(
                 policy_name="replanner_context_v1",
@@ -302,6 +326,52 @@ class ContextBuilder:
                 )
             )
 
+        memory_v2 = full_memory.get("_memory_v2", {})
+        if isinstance(memory_v2, dict):
+            short_term = memory_v2.get("short_term", {})
+            interactions = (
+                short_term.get("recent_interactions", [])
+                if isinstance(short_term, dict)
+                else []
+            )
+            if isinstance(interactions, list) and interactions:
+                items.append(
+                    self._item(
+                        item_id="recent_interactions",
+                        kind="short_memory",
+                        source="memory._memory_v2.short_term",
+                        content=interactions[-4:],
+                        priority=45,
+                        reason="最近交互用于理解连续请求，且受短期记忆TTL和条数限制",
+                        sensitive=True,
+                    )
+                )
+
+            long_term = memory_v2.get("long_term", {})
+            facts = (
+                long_term.get("facts", [])
+                if isinstance(long_term, dict)
+                else []
+            )
+            active_facts = [
+                fact
+                for fact in facts
+                if isinstance(fact, dict)
+                and fact.get("status") == "active"
+            ]
+            if active_facts:
+                items.append(
+                    self._item(
+                        item_id="long_term_facts",
+                        kind="long_memory",
+                        source="memory._memory_v2.long_term",
+                        content=active_facts[-12:],
+                        priority=65,
+                        reason="带来源和置信度的长期事实用于稳定个性化决策",
+                        sensitive=True,
+                    )
+                )
+
         for step_id, result in completed_results.items():
             agent_name = result.get("agent_name", "")
             if agent_name == "nutrition_agent":
@@ -397,6 +467,10 @@ class ContextBuilder:
                 payload["previous_plan"] = item.content
             elif item.item_id == "historical_decisions_summary":
                 payload["historical_decisions"] = item.content
+            elif item.item_id == "recent_interactions":
+                payload["recent_interactions"] = item.content
+            elif item.item_id == "long_term_facts":
+                payload["long_term_facts"] = item.content
             elif item.item_id == "nutrition_candidate":
                 payload["nutrition_candidate"] = item.content
             elif item.item_id == "workout_candidate":

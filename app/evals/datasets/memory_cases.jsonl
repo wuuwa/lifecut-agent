@@ -1,0 +1,5 @@
+{"name":"profile_goal","user_profile":{"user_id":"bench_goal","goal":"fat_loss"},"task":"帮我制定减脂方案","expected_fact_categories":["goal"]}
+{"name":"dietary_preferences","user_profile":{"user_id":"bench_food","goal":"fat_loss","dietary_preferences":["牛肉","蔬菜"]},"task":"分析我的饮食","expected_fact_categories":["goal","dietary_preferences"]}
+{"name":"allergy_constraint","user_profile":{"user_id":"bench_allergy","allergies":["花生"]},"task":"给我饮食建议","expected_fact_categories":["allergies"]}
+{"name":"injury_constraint","user_profile":{"user_id":"bench_injury","injuries":["膝关节疼痛"],"activity_level":"beginner"},"task":"安排训练","expected_fact_categories":["injuries","activity_level"]}
+{"name":"equipment_and_schedule","user_profile":{"user_id":"bench_equipment","available_equipment":["哑铃","瑜伽垫"],"weekly_workout_days":3},"task":"安排居家训练","expected_fact_categories":["available_equipment","weekly_workout_days"]}

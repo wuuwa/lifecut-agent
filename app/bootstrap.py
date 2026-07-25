@@ -14,6 +14,8 @@ from app.harness.memory_store import MemoryStore
 from app.harness.context_builder import ContextBuilder
 from app.harness.sqlite_checkpoint_store import SQLiteCheckpointStore
 from app.harness.guardrails import PlanGuardrail
+from app.harness.memory_manager import MemoryManager
+from app.services.intent_classifier import IntentClassifier
 
 from app.agents.nutrition import NutritionAgent
 from app.agents.workout import WorkoutAgent
@@ -37,12 +39,16 @@ class AppContainer:
     trace_sink: TraceSink
     event_emitter: EventEmitter
     checkpoint_store: SQLiteCheckpointStore
+    intent_classifier: IntentClassifier
+    memory_manager: MemoryManager | None
 
 
 def build_container(
     llm_client=None,
     memory_base_dir: str = "runs/memory",
     memory_store=None,
+    intent_mode: str = "assist",
+    memory_v2_enabled: bool = True,
 ) -> AppContainer:
 
     # 1. 初始化共享Runtime组件
@@ -54,6 +60,12 @@ def build_container(
     operation_tracker = OperationTracker()
     checkpoint_store = SQLiteCheckpointStore()
     context_builder = ContextBuilder()
+    intent_classifier = IntentClassifier()
+    memory_manager = (
+        MemoryManager()
+        if memory_v2_enabled
+        else None
+    )
 
     # 2. 初始化LLM客户端，支持外部注入FakeLLM用于测试
     actual_llm_client = llm_client or LLMClient()
@@ -161,6 +173,9 @@ def build_container(
         memory_store=actual_memory_store,
         context_builder=context_builder,
         plan_executor=plan_executor,
+        intent_classifier=intent_classifier,
+        intent_mode=intent_mode,
+        memory_manager=memory_manager,
     )
 
     # 打包所有组件进入容器返回
@@ -174,4 +189,6 @@ def build_container(
         trace_sink=trace_sink,
         event_emitter=event_emitter,
         checkpoint_store=checkpoint_store,
+        intent_classifier=intent_classifier,
+        memory_manager=memory_manager,
     )
