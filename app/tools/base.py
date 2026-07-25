@@ -20,6 +20,7 @@ class BaseTool(ABC):
     risk_level: str = "low"
     allowed_agents: set[str] = set()
     requires_human_confirmation: bool = False
+    idempotent: bool = False
 
     @abstractmethod
     def execute(self, **kwargs) -> dict[str, Any]:

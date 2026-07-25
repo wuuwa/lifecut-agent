@@ -4,13 +4,16 @@ from app.services.lifecut_service import LifeCutService
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
 from app.harness.plan_executor import PlanExecutor
+from app.harness.replanner import Replanner
 from app.tools.tool_runner import ToolRunner
 from app.tools.tool_policy import ToolPolicy
 from app.harness.llm_runner import LLMRunner
-from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink
+from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink, OperationTracker
 from app.core.llm import LLMClient
 from app.harness.memory_store import MemoryStore
+from app.harness.context_builder import ContextBuilder
 from app.harness.sqlite_checkpoint_store import SQLiteCheckpointStore
+from app.harness.guardrails import PlanGuardrail
 
 from app.agents.nutrition import NutritionAgent
 from app.agents.workout import WorkoutAgent
@@ -48,7 +51,9 @@ def build_container(
     error_model = ErrorModel()
     event_emitter = EventEmitter()
     budget = RuntimeBudget()
+    operation_tracker = OperationTracker()
     checkpoint_store = SQLiteCheckpointStore()
+    context_builder = ContextBuilder()
 
     # 2. 初始化LLM客户端，支持外部注入FakeLLM用于测试
     actual_llm_client = llm_client or LLMClient()
@@ -58,6 +63,7 @@ def build_container(
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        operation_tracker=operation_tracker,
     )
 
     # 3. 工具执行器 + 打卡解析工具
@@ -73,6 +79,7 @@ def build_container(
         event_emitter=event_emitter,
         budget=budget,
         tool_policy=tool_policy,
+        operation_tracker=operation_tracker,
     )
 
     # 4. Agent运行调度器 + 记忆存储
@@ -82,6 +89,7 @@ def build_container(
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        operation_tracker=operation_tracker,
     )
     actual_memory_store = (
         memory_store
@@ -91,12 +99,23 @@ def build_container(
 
     # 5. Agent注册表与计划执行器
     registry = AgentRegistry()
+    replanner = Replanner(
+        llm_client=actual_llm_client,
+        llm_runner=llm_runner,
+        context_builder=context_builder,
+        plan_guardrail=PlanGuardrail(),
+        registry=registry,
+        event_emitter=event_emitter,
+    )
     plan_executor = PlanExecutor(
         registry=registry,
         runner=agent_runner,
         policy=policy,
         checkpoint_store=checkpoint_store,
         event_emitter=event_emitter,
+        context_builder=context_builder,
+        replanner=replanner,
+        require_replan_approval=True,
     )
 
     # 6. 实例化业务子Agent
@@ -140,6 +159,8 @@ def build_container(
         registry=registry,
         agent_runner=agent_runner,
         memory_store=actual_memory_store,
+        context_builder=context_builder,
+        plan_executor=plan_executor,
     )
 
     # 打包所有组件进入容器返回

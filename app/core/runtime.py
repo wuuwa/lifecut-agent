@@ -157,6 +157,21 @@ class RuntimeBudget:
         self._counts.pop(request_id or "__unknown__", None)
 
 
+class OperationTracker:
+    def __init__(self):
+        self.completed_operations: set[str] = set()
+
+    def ensure_not_completed(self, operation_id: str | None) -> None:
+        if operation_id and operation_id in self.completed_operations:
+            from app.core.errors import PolicyViolationError
+
+            raise PolicyViolationError(f"operation_id 已完成，拒绝重复提交：{operation_id}")
+
+    def mark_completed(self, operation_id: str | None) -> None:
+        if operation_id:
+            self.completed_operations.add(operation_id)
+
+
 def sleep_before_retry(backoff: float, attempt: int) -> None:
     if backoff <= 0:
         return

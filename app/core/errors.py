@@ -24,3 +24,7 @@ class BudgetExceededError(RuntimeErrorBase):
 
 class PolicyViolationError(RuntimeErrorBase):
     error_type = "PolicyViolationError"
+
+
+class CheckpointIdentityMismatch(RuntimeErrorBase):
+    error_type = "CheckpointIdentityMismatch"

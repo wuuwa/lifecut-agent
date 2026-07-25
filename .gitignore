@@ -13,5 +13,6 @@ venv/
 # IDE 配置
 .idea/
 .vscode/
+.trae-html-share-packages/
 # 日志与临时文件
 *.log

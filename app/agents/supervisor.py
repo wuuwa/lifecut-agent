@@ -67,11 +67,25 @@ class SupervisorAgent(BaseAgent):
 
         if intent == "weekly_review":
             return self._build_plan(
-                agents=["progress_agent", "weekly_review_agent"],
-                reason="专用周复盘意图，先计算进度，再生成下周调整方案",
-                dependencies={"weekly_review_agent": ["progress_agent"]},
-                max_steps=2,
-                on_failure={"progress_agent": "abort"},
+                agents=[
+                    "progress_agent",
+                    "nutrition_agent",
+                    "workout_agent",
+                    "weekly_review_agent",
+                ],
+                reason="专用周复盘意图，先计算进度，再生成饮食和运动候选调整，最后评价上一计划并生成下一版干预方案",
+                dependencies={
+                    "weekly_review_agent": [
+                        "progress_agent",
+                        "nutrition_agent",
+                        "workout_agent",
+                    ]
+                },
+                max_steps=4,
+                on_failure={
+                    "progress_agent": "replan",
+                    "weekly_review_agent": "abort",
+                },
             )
 
         if intent == "nutrition":
@@ -105,12 +119,30 @@ class SupervisorAgent(BaseAgent):
             "checkin_agent、progress_agent、weekly_review_agent。"
             "输出必须包含 selected_agents、steps、dependencies、reason、max_steps。"
             "steps 中每个元素必须包含 step_id、agent_name、input_source、depends_on、on_failure。"
+            "当上游信息收集步骤失败但可通过补充信息恢复时，on_failure 使用 replan。"
+            "最终产出步骤失败时使用 abort。普通建议类步骤失败可使用 continue。"
         )
 
+        packet = context.context_packet or {}
+        task_packet = packet.get(
+            "task",
+            {"content": task.content, "constraints": task.constraints},
+        )
+        safety_constraints = packet.get("safety_constraints", [])
+        profile_summary = packet.get("profile", {})
+        previous_plan = packet.get("previous_plan", {})
+        progress = packet.get("progress", {})
+
         user_prompt = (
-            f"用户任务：{task.content}\n"
+            f"用户任务：{task_packet.get('content', task.content)}\n"
+            f"任务约束：{task_packet.get('constraints', {})}\n"
+            f"用户目标摘要：{profile_summary.get('goal')}\n"
+            f"安全约束：{safety_constraints}\n"
+            f"当前计划摘要：{previous_plan}\n"
+            f"最新进度摘要：{progress.get('summary') if isinstance(progress, dict) else None}\n"
             "请生成适合该任务的 SupervisorPlan JSON。"
-            "如果是周复盘，必须先执行 progress_agent，再执行 weekly_review_agent。"
+            "如果是周复盘，必须先执行 progress_agent、nutrition_agent、workout_agent，"
+            "再执行 weekly_review_agent。"
         )
 
         llm_result = self.llm_runner.generate(
@@ -122,6 +154,7 @@ class SupervisorAgent(BaseAgent):
             metadata={
                 "called_by": self.name,
                 "purpose": "supervisor_planning",
+                "operation_id": f"{context.run_id}:supervisor_planning",
             },
         )
 
@@ -153,11 +186,25 @@ class SupervisorAgent(BaseAgent):
         # 先基础路由
         if has_weekly_review_keyword:
             return self._build_plan(
-                agents=["progress_agent", "weekly_review_agent"],
-                reason="用户请求每周复盘，先计算进度，再生成下周调整方案",
-                dependencies={"weekly_review_agent": ["progress_agent"]},
-                max_steps=2,
-                on_failure={"progress_agent": "abort"},
+                agents=[
+                    "progress_agent",
+                    "nutrition_agent",
+                    "workout_agent",
+                    "weekly_review_agent",
+                ],
+                reason="用户请求每周复盘，先计算进度，再生成饮食和运动候选调整，最后评价上一计划并生成下一版干预方案",
+                dependencies={
+                    "weekly_review_agent": [
+                        "progress_agent",
+                        "nutrition_agent",
+                        "workout_agent",
+                    ]
+                },
+                max_steps=4,
+                on_failure={
+                    "progress_agent": "replan",
+                    "weekly_review_agent": "abort",
+                },
             )
         elif has_progress_keyword:
             return self._build_plan(
@@ -188,7 +235,7 @@ class SupervisorAgent(BaseAgent):
                 agents=selected_agents,
                 reason="检测到打卡记录类需求，自动调用打卡模块并附带相关饮食/运动分析",
                 max_steps=len(selected_agents),
-                on_failure={"checkin_agent": "continue"},
+                on_failure={"checkin_agent": "abort"},
             )
         else:
             return self._build_plan(
@@ -362,6 +409,9 @@ class SupervisorAgent(BaseAgent):
             agent_name=self.name,
             success=execution["success"],
             message=final_message,
-            data={"summary": summary.model_dump()},
+            data={
+                "summary": summary.model_dump(),
+                "execution": execution,
+            },
             request_id=context.request_id,
         )

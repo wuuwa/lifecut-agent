@@ -100,6 +100,7 @@ class ProgressMetricsTool(BaseTool):
     output_model = ProgressMetricsOutput
     risk_level = "medium"
     allowed_agents = {"progress_agent"}
+    idempotent = True
 
     def execute(self, **kwargs) -> dict:
         metrics = calculate_progress_metrics(

@@ -1,5 +1,6 @@
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import datetime
 
 from app.core.schemas import AgentResult, AgentTrace
@@ -8,6 +9,7 @@ from app.core.runtime import (
     ErrorModel,
     EventEmitter,
     ExecutionPolicy,
+    OperationTracker,
     RuntimeBudget,
     TraceSink,
     sleep_before_retry,
@@ -25,6 +27,7 @@ class AgentRunner:
         error_model: ErrorModel | None = None,
         event_emitter: EventEmitter | None = None,
         budget: RuntimeBudget | None = None,
+        operation_tracker: OperationTracker | None = None,
     ):
         self.guardrails = SafetyGuardrails()
         self.input_guardrail = InputGuardrail()
@@ -34,6 +37,7 @@ class AgentRunner:
         self.error_model = error_model or ErrorModel()
         self.event_emitter = event_emitter or EventEmitter()
         self.budget = budget or RuntimeBudget()
+        self.operation_tracker = operation_tracker or OperationTracker()
         self.traces = self.trace_sink.agent_traces
 
     def _collect_text(self, value) -> str:
@@ -134,19 +138,20 @@ class AgentRunner:
                 "agent",
                 self.policy.max_agent_calls,
             )
+            operation_id = trace_metadata.get("operation_id")
+            self.operation_tracker.ensure_not_completed(operation_id)
 
             last_exception = None
             for attempt in range(1, self.policy.max_retries + 2):
                 try:
                     print(f"Running agent: {agent.name}")
-                    attempt_start = time.perf_counter()
-                    result = agent.run(task=task, context=context)
-                    elapsed_seconds = time.perf_counter() - attempt_start
-
-                    if elapsed_seconds > self.policy.timeout_seconds:
-                        raise TimeoutError(
-                            f"Agent {agent.name} 超时：{elapsed_seconds:.2f}s"
-                        )
+                    result = self._call_with_timeout(
+                        callable_obj=agent.run,
+                        timeout_seconds=self.policy.timeout_seconds,
+                        task=task,
+                        context=context,
+                        name=f"Agent {agent.name}",
+                    )
 
                     # 给返回结果绑定trace_id
                     result.trace_id = trace_id
@@ -155,12 +160,21 @@ class AgentRunner:
 
                     result = self._apply_guardrails(result)
                     result.request_id = context.request_id
+                    if success:
+                        self.operation_tracker.mark_completed(operation_id)
                     last_exception = None
                     break
                 except Exception as exc:
                     last_exception = exc
 
-                    if attempt <= self.policy.max_retries:
+                    retryable = isinstance(exc, TimeoutError)
+                    can_retry = (
+                        retryable
+                        and getattr(agent, "idempotent", False)
+                        and attempt <= self.policy.max_retries
+                    )
+
+                    if can_retry:
                         self.event_emitter.emit(
                             "step_retried",
                             request_id=context.request_id,
@@ -273,3 +287,27 @@ class AgentRunner:
 
     def get_traces(self, request_id: str) -> list:
         return self.trace_sink.get_agent_traces(request_id)
+
+    def _call_with_timeout(
+        self,
+        callable_obj,
+        timeout_seconds: float,
+        name: str,
+        **kwargs,
+    ):
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(callable_obj, **kwargs)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeoutError as exc:
+            raise TimeoutError(f"{name} 超时：超过 {timeout_seconds:.2f}s") from exc
+        except Exception:
+            raise
+        except BaseException:
+            raise
+        finally:
+            if not future.done():
+                future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=True)

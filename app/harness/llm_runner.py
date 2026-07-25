@@ -1,5 +1,6 @@
 import uuid
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import datetime
 from typing import Optional, Dict, Any
 from app.core.schemas import LLMResult, LLMTrace
@@ -8,6 +9,7 @@ from app.core.runtime import (
     ErrorModel,
     EventEmitter,
     ExecutionPolicy,
+    OperationTracker,
     RuntimeBudget,
     TraceSink,
     sleep_before_retry,
@@ -23,12 +25,14 @@ class LLMRunner:
         error_model: ErrorModel | None = None,
         event_emitter: EventEmitter | None = None,
         budget: RuntimeBudget | None = None,
+        operation_tracker: OperationTracker | None = None,
     ):
         self.policy = policy or ExecutionPolicy()
         self.trace_sink = trace_sink or TraceSink()
         self.error_model = error_model or ErrorModel()
         self.event_emitter = event_emitter or EventEmitter()
         self.budget = budget or RuntimeBudget()
+        self.operation_tracker = operation_tracker or OperationTracker()
         self.traces = self.trace_sink.llm_traces
 
     def generate(
@@ -68,20 +72,18 @@ class LLMRunner:
                 "llm",
                 self.policy.max_llm_calls,
             )
+            operation_id = meta.get("operation_id")
+            self.operation_tracker.ensure_not_completed(operation_id)
 
             for attempt in range(1, self.policy.max_retries + 2):
                 try:
-                    attempt_start = time.perf_counter()
-                    text = client.generate(
+                    text = self._call_with_timeout(
+                        callable_obj=client.generate,
+                        timeout_seconds=self.policy.timeout_seconds,
+                        name=f"LLM {model}",
                         system_prompt=system_prompt,
-                        user_prompt=user_prompt
+                        user_prompt=user_prompt,
                     )
-                    elapsed_seconds = time.perf_counter() - attempt_start
-
-                    if elapsed_seconds > self.policy.timeout_seconds:
-                        raise TimeoutError(
-                            f"LLM {model} 超时：{elapsed_seconds:.2f}s"
-                        )
 
                     success = True
                     llm_result = LLMResult(
@@ -89,6 +91,7 @@ class LLMRunner:
                         text=text,
                         model=model
                     )
+                    self.operation_tracker.mark_completed(operation_id)
                     break
                 except Exception as exc:
                     wrapped_exc = (
@@ -97,7 +100,14 @@ class LLMRunner:
                         else ModelError(str(exc))
                     )
 
-                    if attempt <= self.policy.max_retries:
+                    retryable = isinstance(wrapped_exc, TimeoutError)
+                    can_retry = (
+                        retryable
+                        and getattr(client, "idempotent", True)
+                        and attempt <= self.policy.max_retries
+                    )
+
+                    if can_retry:
                         self.event_emitter.emit(
                             "step_retried",
                             request_id=request_id,
@@ -173,4 +183,24 @@ class LLMRunner:
 
     def get_traces(self, request_id: str) -> list:
         return self.trace_sink.get_llm_traces(request_id)
+
+    def _call_with_timeout(
+        self,
+        callable_obj,
+        timeout_seconds: float,
+        name: str,
+        **kwargs,
+    ):
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(callable_obj, **kwargs)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeoutError as exc:
+            raise TimeoutError(f"{name} 超时：超过 {timeout_seconds:.2f}s") from exc
+        finally:
+            if not future.done():
+                future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=True)
 

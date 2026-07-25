@@ -1,6 +1,8 @@
 from fastapi import FastAPI, HTTPException, Response
 
+from app.core.errors import CheckpointIdentityMismatch, PolicyViolationError
 from app.core.schemas import AgentResult, ChatRequest, UserProfile, UserTaskRequest, CheckInRequest, ProgressReport, \
+    ApprovalRequest, \
     WeeklyReviewReport, DailyLog
 from app.services.lifecut_service import LifeCutService
 from app.services.profile_service import ProfileService
@@ -27,6 +29,18 @@ def create_app(
                 result.request_id
             )
 
+    def checkpoint_conflict(exc: CheckpointIdentityMismatch) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail=f"{exc}。请使用新的 run_id 重新开始工作流。",
+        )
+
+    def approval_conflict(exc: PolicyViolationError) -> HTTPException:
+        return HTTPException(
+            status_code=409,
+            detail=str(exc),
+        )
+
     @app.get("/health")
     def health() -> dict:
         return {"status": "ok"}
@@ -36,10 +50,20 @@ def create_app(
             request: ChatRequest,
             response: Response
     ) -> AgentResult:
-        result = service.handle(
-            task=request.task,
-            user_profile=request.user_profile
-        )
+        try:
+            if request.run_id:
+                result = service.handle(
+                    task=request.task,
+                    user_profile=request.user_profile,
+                    run_id=request.run_id,
+                )
+            else:
+                result = service.handle(
+                    task=request.task,
+                    user_profile=request.user_profile,
+                )
+        except CheckpointIdentityMismatch as exc:
+            raise checkpoint_conflict(exc) from exc
 
         attach_request_id(response, result)
 
@@ -102,10 +126,20 @@ def create_app(
         ) -> AgentResult:
             profile = require_profile(user_id)
 
-            result = service.handle(
-                task=request.task,
-                user_profile=profile,
-            )
+            try:
+                if request.run_id:
+                    result = service.handle(
+                        task=request.task,
+                        user_profile=profile,
+                        run_id=request.run_id,
+                    )
+                else:
+                    result = service.handle(
+                        task=request.task,
+                        user_profile=profile,
+                    )
+            except CheckpointIdentityMismatch as exc:
+                raise checkpoint_conflict(exc) from exc
 
             attach_request_id(response, result)
             return result
@@ -121,10 +155,42 @@ def create_app(
         ) -> AgentResult:
             profile = require_profile(user_id)
 
-            result = service.create_checkin(
-                text=request.text,
-                user_profile=profile,
-            )
+            try:
+                result = service.create_checkin(
+                    text=request.text,
+                    user_profile=profile,
+                    run_id=request.run_id,
+                )
+            except CheckpointIdentityMismatch as exc:
+                raise checkpoint_conflict(exc) from exc
+
+            attach_request_id(response, result)
+            return result
+
+        @app.post(
+            "/v1/users/{user_id}/runs/{run_id}/approvals/{approval_id}",
+            response_model=AgentResult,
+        )
+        def resolve_user_run_approval(
+            user_id: str,
+            run_id: str,
+            approval_id: str,
+            request: ApprovalRequest,
+            response: Response,
+        ) -> AgentResult:
+            profile = require_profile(user_id)
+
+            try:
+                result = service.resolve_approval(
+                    run_id=run_id,
+                    approval_id=approval_id,
+                    decision=request.decision,
+                    user_profile=profile,
+                )
+            except CheckpointIdentityMismatch as exc:
+                raise checkpoint_conflict(exc) from exc
+            except PolicyViolationError as exc:
+                raise approval_conflict(exc) from exc
 
             attach_request_id(response, result)
             return result

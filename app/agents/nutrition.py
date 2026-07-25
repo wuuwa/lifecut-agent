@@ -23,6 +23,12 @@ class NutritionAgent(BaseAgent):
 
         # 取出用户目标
         profile = context.user_profile
+        packet = context.context_packet or {}
+        packet_profile = packet.get("profile", {})
+        safety_constraints = packet.get("safety_constraints", [])
+        recent_logs_summary = packet.get("recent_logs_summary", {})
+        progress = packet.get("progress", {})
+        previous_plan = packet.get("previous_plan", {})
         user_goal = context.user_profile.goal or "未设置健身目标"
 
         bmi_val = None
@@ -43,8 +49,22 @@ class NutritionAgent(BaseAgent):
             warning_list.append("缺少身高或体重数据，无法计算BMI，建议完善个人资料")
 
         # 拼装system与user提示词（沿用你原有prompt内容拆分两处）
-        system_prompt = """你是专业减脂营养师，根据用户BMI与基础信息生成简短个性化饮食建议。"""
-        user_prompt = f"用户BMI：{bmi_val}，BMI类型：{bmi_type}，用户目标：减脂，给出简短总结建议"
+        system_prompt = (
+            "你是专业减脂营养师。只能使用提供的 context_packet 信息生成建议，"
+            "不得编造未提供的饮食记录，不得建议极端节食。"
+        )
+        user_prompt = (
+            f"用户BMI：{bmi_val}\n"
+            f"BMI类型：{bmi_type}\n"
+            f"用户目标：{packet_profile.get('goal', user_goal)}\n"
+            f"饮食偏好：{packet_profile.get('dietary_preferences', [])}\n"
+            f"过敏项：{packet_profile.get('allergies', [])}\n"
+            f"安全约束：{safety_constraints}\n"
+            f"最近7天日志摘要：{recent_logs_summary}\n"
+            f"最新进度摘要：{progress.get('summary') if isinstance(progress, dict) else None}\n"
+            f"当前干预计划：{previous_plan}\n"
+            "请给出简短、可执行、非极端的饮食候选调整建议。"
+        )
 
         # 通过LLMRunner统一调用
         llm_result = self.llm_runner.generate(

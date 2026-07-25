@@ -62,6 +62,7 @@ class CheckInParserTool(BaseTool):
     output_model = CheckInParserOutput
     risk_level = "low"
     allowed_agents = {"checkin_agent"}
+    idempotent = True
 
     def execute(self, **kwargs) -> dict:
         daily_log = parse_daily_log(

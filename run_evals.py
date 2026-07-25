@@ -4,7 +4,7 @@ from app.harness.llm_runner import LLMRunner
 from app.harness.plan_executor import PlanExecutor
 from app.harness.registry import AgentRegistry
 from app.harness.runner import AgentRunner
-from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink
+from app.core.runtime import ErrorModel, EventEmitter, ExecutionPolicy, RuntimeBudget, TraceSink, OperationTracker
 from app.agents.nutrition import NutritionAgent
 from app.agents.workout import WorkoutAgent
 from app.agents.supervisor import SupervisorAgent
@@ -25,6 +25,7 @@ def main():
     error_model = ErrorModel()
     event_emitter = EventEmitter()
     budget = RuntimeBudget()
+    operation_tracker = OperationTracker()
 
     # 全局工具执行调度器
     tool_policy = ToolPolicy()
@@ -35,6 +36,7 @@ def main():
         event_emitter=event_emitter,
         budget=budget,
         tool_policy=tool_policy,
+        operation_tracker=operation_tracker,
     )
     # 实例化打卡解析工具
     checkin_parser_tool = CheckInParserTool()
@@ -52,6 +54,7 @@ def main():
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        operation_tracker=operation_tracker,
     )
     plan_executor = PlanExecutor(
         registry=registry,
@@ -71,6 +74,7 @@ def main():
         error_model=error_model,
         event_emitter=event_emitter,
         budget=budget,
+        operation_tracker=operation_tracker,
     )
     fake_llm = FakeLLMClient()
 

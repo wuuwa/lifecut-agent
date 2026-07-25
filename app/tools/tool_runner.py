@@ -1,5 +1,6 @@
 import uuid
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import datetime
 from typing import Optional, Dict, Any
 
@@ -10,6 +11,7 @@ from app.core.runtime import (
     ErrorModel,
     EventEmitter,
     ExecutionPolicy,
+    OperationTracker,
     RuntimeBudget,
     TraceSink,
     sleep_before_retry,
@@ -27,6 +29,7 @@ class ToolRunner:
         event_emitter: EventEmitter | None = None,
         budget: RuntimeBudget | None = None,
         tool_policy: ToolPolicy | None = None,
+        operation_tracker: OperationTracker | None = None,
     ):
         self.policy = policy or ExecutionPolicy()
         self.trace_sink = trace_sink or TraceSink()
@@ -34,6 +37,7 @@ class ToolRunner:
         self.event_emitter = event_emitter or EventEmitter()
         self.budget = budget or RuntimeBudget()
         self.tool_policy = tool_policy or ToolPolicy()
+        self.operation_tracker = operation_tracker or OperationTracker()
         self.tool_guardrail = ToolGuardrail()
         self.traces = self.trace_sink.tool_traces
 
@@ -92,21 +96,21 @@ class ToolRunner:
                 called_by=called_by,
                 human_confirmed=human_confirmed,
             )
+            operation_id = meta.get("operation_id")
+            self.operation_tracker.ensure_not_completed(operation_id)
 
             for attempt in range(1, self.policy.max_retries + 2):
                 try:
-                    attempt_start = time.perf_counter()
-                    output = tool.execute(**validated_kwargs)
+                    output = self._call_with_timeout(
+                        callable_obj=tool.execute,
+                        timeout_seconds=self.policy.timeout_seconds,
+                        name=f"Tool {tool.name}",
+                        **validated_kwargs,
+                    )
                     output = self.tool_policy.validate_output(
                         tool,
                         output,
                     )
-                    elapsed_seconds = time.perf_counter() - attempt_start
-
-                    if elapsed_seconds > self.policy.timeout_seconds:
-                        raise TimeoutError(
-                            f"Tool {tool.name} 超时：{elapsed_seconds:.2f}s"
-                        )
 
                     res = ToolResult(
                         tool_name=tool.name,
@@ -115,6 +119,7 @@ class ToolRunner:
                     )
                     success_flag = True
                     err_info = None
+                    self.operation_tracker.mark_completed(operation_id)
                     break
                 except Exception as exc:
                     wrapped_exc = (
@@ -123,7 +128,14 @@ class ToolRunner:
                         else ToolExecutionError(str(exc))
                     )
 
-                    if attempt <= self.policy.max_retries:
+                    retryable = isinstance(wrapped_exc, TimeoutError)
+                    can_retry = (
+                        retryable
+                        and getattr(tool, "idempotent", False)
+                        and attempt <= self.policy.max_retries
+                    )
+
+                    if can_retry:
                         self.event_emitter.emit(
                             "step_retried",
                             request_id=request_id,
@@ -195,4 +207,24 @@ class ToolRunner:
 
     def get_traces(self, request_id: str) -> list:
         return self.trace_sink.get_tool_traces(request_id)
+
+    def _call_with_timeout(
+        self,
+        callable_obj,
+        timeout_seconds: float,
+        name: str,
+        **kwargs,
+    ):
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(callable_obj, **kwargs)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeoutError as exc:
+            raise TimeoutError(f"{name} 超时：超过 {timeout_seconds:.2f}s") from exc
+        finally:
+            if not future.done():
+                future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=True)
 

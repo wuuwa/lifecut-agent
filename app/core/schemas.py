@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Any
+from typing import Any, Literal
 from datetime import datetime
 from uuid import uuid4
 
@@ -27,8 +27,12 @@ class UserProfile(BaseModel):
 class AgentContext(BaseModel):
     user_profile: UserProfile
     memory: dict[str, Any] = Field(default_factory=dict)
+    context_packet: dict[str, Any] = Field(default_factory=dict)
     current_trace_id: str | None = None
     request_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+    run_id: str = Field(
         default_factory=lambda: str(uuid4())
     )
 
@@ -47,6 +51,10 @@ class AgentTask(BaseModel):
     task_id: str = Field(
         default_factory=lambda: str(uuid4())
     )
+    run_id: str | None = None
+    operation_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
     content: str = Field(
         min_length=1,
         max_length=2000,
@@ -55,6 +63,42 @@ class AgentTask(BaseModel):
     source: str = "chat"
     constraints: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ContextItem(BaseModel):
+    item_id: str
+    kind: str
+    source: str
+    content: Any
+    priority: int = 50
+    required: bool = False
+    estimated_tokens: int = 0
+    reason: str
+    sensitive: bool = False
+
+
+class DroppedContextItem(BaseModel):
+    item_id: str
+    reason: str
+
+
+class ContextAudit(BaseModel):
+    context_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+    agent_name: str
+    policy_name: str
+    token_budget: int
+    estimated_tokens: int
+    selected_item_ids: list[str] = Field(default_factory=list)
+    dropped_items: list[DroppedContextItem] = Field(default_factory=list)
+    compacted_item_ids: list[str] = Field(default_factory=list)
+
+
+class ContextBundle(BaseModel):
+    payload: dict[str, Any] = Field(default_factory=dict)
+    items: list[ContextItem] = Field(default_factory=list)
+    audit: ContextAudit
 
 
 class NutritionAdvice(BaseModel):
@@ -94,7 +138,22 @@ class PlanStep(BaseModel):
     agent_name: str
     input_source: str = "task.content"
     depends_on: list[str] = Field(default_factory=list)
-    on_failure: str = "continue"
+    on_failure: Literal[
+        "continue",
+        "abort",
+        "skip_dependents",
+        "replan",
+    ] = "continue"
+
+
+class ReplanTrigger(BaseModel):
+    trigger_type: Literal[
+        "step_failed",
+        "dependency_deadlock",
+    ]
+    failed_step_id: str | None = None
+    reason: str
+    retryable: bool
 
 
 class SupervisorPlan(BaseModel):
@@ -103,6 +162,29 @@ class SupervisorPlan(BaseModel):
     dependencies: dict[str, list[str]] = Field(default_factory=dict)
     reason: str
     max_steps: int = 5
+    revision: int = 1
+    parent_revision: int | None = None
+
+
+class ExecutionSnapshot(BaseModel):
+    run_id: str
+    plan_revision: int
+    original_task: str
+    completed_steps: dict[str, dict] = Field(default_factory=dict)
+    failed_steps: dict[str, dict] = Field(default_factory=dict)
+    skipped_steps: list[str] = Field(default_factory=list)
+    pending_step_ids: list[str] = Field(default_factory=list)
+    trigger: ReplanTrigger
+    total_executed_steps: int
+    remaining_step_budget: int
+
+
+class ReplanDecision(BaseModel):
+    should_replan: bool
+    reason: str
+    revised_plan: SupervisorPlan | None = None
+    preserved_step_ids: list[str] = Field(default_factory=list)
+    replaced_step_ids: list[str] = Field(default_factory=list)
 
 
 class SupervisorSummary(BaseModel):
@@ -173,18 +255,33 @@ class LLMTrace(BaseModel):
 class ChatRequest(BaseModel):
     task: str = Field(min_length=1, max_length=2000)
     user_profile: UserProfile
+    run_id: str | None = None
 
 class UserTaskRequest(BaseModel):
     task: str = Field(
         min_length=1,
         max_length=2000,
     )
+    run_id: str | None = None
+
+
+class ApprovalRequest(BaseModel):
+    decision: Literal["approve", "reject"]
+    user_profile: UserProfile | None = None
 
 class CheckInRequest(BaseModel):
     text: str = Field(
         min_length=1,
         max_length=2000,
     )
+    run_id: str | None = None
+
+
+class StatePatch(BaseModel):
+    set: dict[str, Any] = Field(default_factory=dict)
+    append: dict[str, list[Any]] = Field(default_factory=dict)
+    delete: list[str] = Field(default_factory=list)
+    expected_version: int = 0
 
 class ProgressMetrics(BaseModel):
     log_days: int
@@ -205,6 +302,27 @@ class ProgressReport(BaseModel):
     next_actions: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
 
+
+class InterventionPlan(BaseModel):
+    plan_id: str = Field(
+        default_factory=lambda: str(uuid4())
+    )
+    version: int
+    baseline_window: str
+    evidence_ids: list[str] = Field(default_factory=list)
+    nutrition_actions: list[str] = Field(default_factory=list)
+    workout_actions: list[str] = Field(default_factory=list)
+    safety_constraints: list[str] = Field(default_factory=list)
+    expected_outcome: str
+    status: str = "active"
+
+
+class DecisionEvidence(BaseModel):
+    decision: str
+    evidence: list[str] = Field(default_factory=list)
+    reason: str
+
+
 class WeeklyReviewReport(BaseModel):
     summary: str
     data_quality: str
@@ -214,6 +332,11 @@ class WeeklyReviewReport(BaseModel):
     workout_adjustment: str
     next_week_focus: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    adherence_score: float | None = None
+    outcome_score: float | None = None
+    decision: str = "keep"
+    evidence: list[DecisionEvidence] = Field(default_factory=list)
+    next_plan: InterventionPlan | None = None
 
 
 
