@@ -14,5 +14,13 @@ venv/
 .idea/
 .vscode/
 .trae-html-share-packages/
-# 日志与临时文件
+.pytest_cache/
+.uploads/
+frontend/
+
+# Logs, editor locks, and local databases
 *.log
+~$*
+*.db
+*.sqlite
+*.sqlite3
