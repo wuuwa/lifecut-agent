@@ -1,26 +1,11 @@
-# 环境密钥
 .env
-# Python 编译缓存
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-# 运行日志目录
-runs/
-# 虚拟环境
+.env.*
+!.env.example
 .venv/
-venv/
-# IDE 配置
-.idea/
-.vscode/
-.trae-html-share-packages/
+__pycache__/
 .pytest_cache/
-.uploads/
-frontend/
-
-# Logs, editor locks, and local databases
-*.log
-~$*
-*.db
-*.sqlite
-*.sqlite3
+node_modules/
+dist/
+*.tsbuildinfo
+artifacts/
+.DS_Store

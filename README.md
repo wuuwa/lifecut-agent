@@ -1,96 +1,78 @@
-# LifeCut Agent
-基于 Python 自研 Agent Harness 构建的、可恢复、可审计的多 Agent 减脂决策系统。
+# LifeCut v2
 
-项目核心目标并非单纯生成饮食减脂方案，而是聚焦多 Agent 长流程任务下的各类工程问题落地：结构化任务规划、并行调度执行、失败局部重规划、人工介入审批、上下文治理、分层记忆管理、全链路执行追踪。
+个人减脂与体型管理工作台。开发基线为上一级目录的 `LifeCut_v2_PRD_v1.0_20261128.md`。
 
-## 一、项目开发初衷
-传统健康减脂助手普遍采用 **用户输入 → 单次LLM调用 → 文本回复** 的极简交互模式，存在诸多固有缺陷：
-- 饮食规划、运动安排、日常打卡、周期复盘各任务模块权责割裂，无统一调度分工
-- 长流程链路中任意步骤执行失败，只能整体从头重新运行，资源浪费严重
-- 全部历史对话信息直接拼接进提示词，上下文持续膨胀，易触发超限、推理效率下滑
-- 节食、高强度运动等高风险健康建议缺乏人工确认机制，无执行回滚与断点恢复能力
-- Agent、工具调用、大模型推理完整执行链路无日志留存，故障排查与行为审计无从下手
+## 本机运行
 
-LifeCut 并未直接复用 LangChain、LlamaIndex 等现成 Agent 框架，自主实现一套轻量级 Agent Harness 运行基座，统一管控任务规划、流程执行、故障恢复、安全校验、可观测性全生命周期能力。
+需要 Docker、uv、Python 3.12 和 Node.js 24。在项目根目录运行：
 
-## 二、系统整体架构
-```mermaid
-flowchart TD
-    A["FastAPI / 用户请求入口"] --> B["LifeCutService 核心服务"]
-    B --> C["IntentClassifier 意图分类器"]
-    B --> D["MemoryManager 记忆管理器"]
-    B --> E["ContextBuilder 上下文构建器"]
-    E --> F["SupervisorAgent 总控调度Agent"]
-    F --> G["Structured Plan 结构化DAG任务计划"]
-    G --> H["PlanExecutor 计划执行器"]
-
-    H --> I["NutritionAgent 饮食营养Agent"]
-    H --> J["WorkoutAgent 运动训练Agent"]
-    H --> K["CheckInAgent 打卡记录Agent"]
-    H --> L["ProgressAgent 进度指标Agent"]
-    H --> M["WeeklyReviewAgent 周期复盘Agent"]
-
-    H --> N["Replanner 重规划模块"]
-    N --> O["Checkpoint / HITL 断点快照+人工审批"]
-    O --> H
-
-    I --> P["LLMRunner 大模型调用运行器"]
-    K --> Q["ToolRunner 外部工具调用器"]
-    L --> Q
-
-    H --> R["Trace / Runtime Budget 链路追踪 & 调用预算管控"]
-    D --> S["SQLite Memory 持久化记忆存储"]
+```bash
+./ops/local.sh start
 ```
 
-## 三、五大核心设计
-### 1. 自研轻量级 Agent Harness 运行基座
-内置 `AgentRunner`、`ToolRunner`、`LLMRunner`、`PlanExecutor` 四大执行组件，统一收敛处理以下能力：
-- LLM/工具调用超时限制、调用额度预算管控
-- 接口异常重试、幂等执行、各类错误归一化封装
-- Agent、工具、大模型每一步调用全流程埋点追踪
-- 执行状态补丁合并、并发状态冲突检测
-- 无依赖任务节点并行调度能力
+打开 [LifeCut 本机工作台](http://localhost:5173/)。首次启动会在权限为 600 的 `artifacts/local-login.txt` 写入用户名和随机密码，数据库数据保存在本机专用 Docker 卷内。用 `./ops/local.sh status` 查看服务，`./ops/local.sh stop` 停止服务。端口为 5173（前端）、8000（API）、55432（PostgreSQL），均供本机开发使用。
 
-总控 Supervisor 将用户原始诉求，转换为**携带步骤依赖关系、失败兜底策略、版本Revision** 的结构化DAG计划，最终交由 PlanExecutor 按照依赖拓扑有序执行。
+### 可复现的记录流程
 
-### 2. 动态重规划与局部流程恢复
-流程执行中途步骤报错时：
-1. 立刻留存当前全量执行快照 Execution Snapshot
-2. Replanner 结合失败节点、上下游依赖、剩余调用预算生成新版计划（Plan V2）
-3. 新版计划会经过 DAG合法性、Agent调用白名单、单步预算多层校验
-4. 完整保留已成功执行完毕的节点，仅重新执行失败步骤及其受影响下游链路，无需整条工作流重启
+1. 首次登录从空桌面开始。打开对话，发送「早餐吃了两个鸡蛋」，再发送「早餐还喝了一杯牛奶」。
+2. 在鸡蛋卡片点「就此提问」，发送「鸡蛋不是两个，是一个」。打开「饮食」查看同一餐的两个项目，或在卡片上撤销。
+3. 发送「身高 175 cm，体重 70 kg」。桌面显示已提交数值和计算所得 BMI，点击体重查看趋势。所有示例均为合成输入。
+4. 可在记录详情修改、删除或撤销，也可在「复盘」按日期生成已记录数据的统计。
+5. 配好真实模型后，可补算营养，或先录入档案再在主对话请求训练草稿。继续修改草稿，核对差异和适用日，点击「采用这一版」并确认。刷新页面后，已提交记录、正式版本和任务状态可重新读取。
 
-### 3. HITL 人工介入审批机制
-节食方案大幅调整、高强度运动变更等高风险重规划操作，不会自动下发执行，统一进入持久化审批队列，状态流转：
-`waiting_approval（待审批） → running（执行中） → completed（完成） / resume_failed（恢复失败）`
+无模型配置时，表单、查询、统计复盘和常见明确记录语句可用。开放式意图、模型营养估算和方案生成需要真实模型。单步状态以服务端持久回执为准，关闭聊天不会停止后台任务。要停止时使用聊天任务状态中的「停止」，然后在「查看执行过程」核对已提交项。
 
-系统支持：审批通过、驳回、断点手动恢复；依托版本号+状态CAS机制抢占执行权限，杜绝多人并发审批、重复恢复带来的重复执行问题。
+### 模型与服务端配置
 
-### 4. 分层上下文与记忆治理
-`ContextBuilder` 会依据 Agent 职责边界、信息来源可信度、内容优先级、Token总预算动态筛选上下文内容，配套 ContextAudit 模块记录每段信息保留、压缩、丢弃明细。
+在启动 API 和 worker 的环境配置 `MODEL_BASE_URL`、`MODEL_NAME`、`MODEL_API_KEY`。地址填写供应商支持结构化工具调用的 API 基地址，例如供应商标注的 `/v1` 基地址，应用会追加 `/chat/completions`。可选配置 `MODEL_INPUT_TOKENS`、`MODEL_PRICE_INPUT_PER_MILLION`、`MODEL_PRICE_OUTPUT_PER_MILLION`。本机可在权限为 600 的、已被 Git 忽略的 `.env.model.local` 配置这三项，并运行 `./ops/local.sh reload-model` 更新现有 API 与 worker。真实密钥只保存在运行环境。
 
-记忆系统三层拆分，物理隔离存储：
-- **短期记忆**：近期交互对话，设有容量上限+过期TTL，临时会话数据
-- **长期记忆**：结构化用户个人基础数据，附带信息来源、置信度、更新时间，永久留存
-- **业务状态记忆**：打卡记录、体重进度、历史减脂计划、历次执行结果
+## 工程结构
 
-现阶段记忆主要用于上下文动态裁剪构建；依托长期记忆对各专业Agent做个性化Prompt深度适配，仍在迭代完善中。
+- `frontend/` 使用 React、Vite 和 React Three Fiber。三维人体异步加载，移动默认提供静态示意和同一套业务入口。
+- `backend/lifecut/contracts.py` 定义消息、引用、版本与业务命令的输入结构。
+- `backend/lifecut/business.py` 为表单和 Agent 工具提供同一套业务校验与操作账本。
+- `backend/lifecut/harness.py`、`worker.py` 负责持久队列、租约和执行代次、取消、调用预算、ReAct 和故障恢复。
+- `backend/lifecut/model.py` 包含提示词、工具注册表和模型适配，提示词与工具契约分别有版本。模型只接触登记过的业务工具，采用和删除由明确用户动作授权。
+- PostgreSQL 账户行锁用于串行提交同账户变更。资源版本、动作和事件一起提交。消息发送返回 202，前端通过持久事件和快照更新界面。
 
-### 5. 多层安全防护与全链路可观测
-#### 四层安全护栏（Guardrail）
-在用户输入、计划生成、工具调用、结果输出四个阶段层层拦截风控：
-极端节食方案、非专业医疗诊断建议、伤病状态下不当训练、工具越权调用、非法任务依赖均会被直接阻断。
+三维人体和二维替代轮廓由本项目代码程序化生成，没有引入人物素材。资源来源和依赖许可说明见 [ASSETS.md](ASSETS.md)。
 
-#### 统一链路追踪体系
-Agent调度、工具调用、LLM推理、计划生成/重规划、人工审批所有行为，复用同一套Trace数据模型；
-通过 `request_id`、`run_id`、`parent_trace_id` 串联完整执行树，支持完整流程回放、问题溯源审计。
+## 构建与验收
 
-## 四、各Agent分工明细表
-| Agent 名称 | 核心职责 |
-| ---- | ---- |
-| SupervisorAgent | 用户意图识别路由、结构化任务计划生成、全流程总任务协调调度 |
-| NutritionAgent | 每日饮食热量分析、个性化减脂三餐方案制定 |
-| WorkoutAgent | 适配体能的居家/健身房运动训练计划编排 |
-| CheckInAgent | 自然语言打卡内容解析、饮食/运动打卡数据持久化记录 |
-| ProgressAgent | 体重曲线趋势计算、减脂阶段各项指标统计核算 |
-| WeeklyReviewAgent | 每周减脂周期复盘总结、下一阶段减脂目标与方案迭代建议 |
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+docker compose --env-file .env.example config --quiet
+docker compose --env-file .env.example build
+```
+
+自动化测试需单独的 PostgreSQL 18 数据库，数据库名称须以 `_test` 结尾。测试会清空该库的账户和关联测试数据。
+
+```bash
+docker exec lifecut-v2-local-db createdb -U lifecut lifecut_test
+LIFECUT_TEST_DATABASE_URL=postgresql+psycopg://lifecut:lifecut@127.0.0.1:55432/lifecut_test \
+  uv run --directory backend --locked pytest -q
+```
+
+测试中的 `action_before_commit`、`action_after_commit`、`message_before_commit` 和 `model_after_reserve` 会在故障点退出真实进程。生产默认禁用故障注入。延迟脚本使用 `python -m lifecut.benchmark`，要求一个空的 `*_bench` 数据库，并先运行 Alembic。
+
+[真实模型评测数据](backend/eval/cases.jsonl) 固定 36 个任务。配置真实模型后，在专用 `*_eval` 数据库升级迁移并运行：
+
+```bash
+uv run --directory backend --locked alembic upgrade head
+uv run --directory backend --locked --env-file "$PWD/.env.model.local" python -m lifecut.evaluate
+```
+
+默认每个任务跑三次，可用 `--jobs` 并发独立用例、用 `--resume` 恢复同一版本的部分报告。报告保存到 `artifacts/real-model-eval.json`。人工评分逐例检查用户条件、数据依据、估算及缺项表达，单独核对误采用、虚报保存、越权和误覆盖。自动检查结果和人工评分都需纳入 PRD 的发布判断。
+
+## 云端配置
+
+将 `.env.example` 复制为部署环境的 `.env`，填写域名、专用数据库凭据和模型配置。Docker Compose 包含 Caddy、静态前端、API、独立 worker、迁移和 PostgreSQL 18。Caddy 在配置的域名提供同源 HTTPS，数据库服务无宿主机公开端口。初始化账号和重置密码分别使用：
+
+```bash
+docker compose up -d --build
+docker compose exec api python -m lifecut.admin init
+docker compose exec api python -m lifecut.admin reset
+```
+
+健康检查为 `/healthz` 和 `/readyz`。故障排查可用 `docker compose logs worker api` 及任务详情，日志以请求或运行标识关联。生产备份脚本 `ops/backup.sh` 使用 age 公钥加密，配置 `AGE_RECIPIENT` 和独立的 `LIFECUT_BACKUP_DIR` 后纳入每天执行的部署计划，默认保留约七天。将 `ops/restore-drill.sh` 指向备份和受控私钥，在临时 PostgreSQL 容器中核对恢复结果和耗时。

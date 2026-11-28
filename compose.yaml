@@ -1,0 +1,64 @@
+name: lifecut-v2
+
+x-backend: &backend
+  image: lifecut-v2-backend:local
+  build: ./backend
+  environment:
+    DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env}
+    APP_ORIGIN: https://${APP_HOST:?set APP_HOST in .env}
+    SECURE_COOKIE: "true"
+    MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+    MODEL_NAME: ${MODEL_NAME:-}
+    MODEL_API_KEY: ${MODEL_API_KEY:-}
+    MODEL_INPUT_TOKENS: ${MODEL_INPUT_TOKENS:-12000}
+    MODEL_PRICE_INPUT_PER_MILLION: ${MODEL_PRICE_INPUT_PER_MILLION:-}
+    MODEL_PRICE_OUTPUT_PER_MILLION: ${MODEL_PRICE_OUTPUT_PER_MILLION:-}
+    LIFECUT_USERNAME: ${LIFECUT_USERNAME:-lifecut}
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: lifecut
+      POSTGRES_DB: lifecut
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [postgres:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lifecut -d lifecut"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *backend
+    command: ["uvicorn", "lifecut.api:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  worker:
+    <<: *backend
+    command: ["python", "-m", "lifecut.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+  web:
+    build: ./frontend
+    environment:
+      APP_HOST: ${APP_HOST:?set APP_HOST in .env}
+    ports: ["80:80", "443:443"]
+    volumes: [caddy-data:/data, caddy-config:/config]
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  caddy-data:
+  caddy-config:
