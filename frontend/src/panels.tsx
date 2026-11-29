@@ -1,14 +1,14 @@
-import { Activity, ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, Dumbbell, History, ListPlus, MessageCircle, Plus, RotateCcw, Send, Sparkles, Trash2, X } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { accountClock, accountInstant, api, type Bootstrap, type Card, command, convertReference, displayName, mealNames, type Message, metricNames,
-  metricUnits, nutrLabels, offsetDay, type Ref, type Result, type Row, type Run, runNames, saveValue, showError,
-  sideNames, storeValue, workoutStatuses } from "./api";
+import { Activity, ArrowUpRight, Check, ChevronDown, CircleAlert, Clock3, History, MessageCircle, MoreHorizontal, Plus, RotateCcw, Send, Sparkles, X } from "lucide-react";
+import { type FormEvent, type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { accountClock, accountInstant, api, type Bootstrap, type Card, command, displayName, mealNames, type Message, metricNames,
+  metricUnits, nutrLabels, offsetDay, type Ref, type Result, type Row, type Run, runNames, showError,
+  sideNames, workoutStatuses } from "./api";
 
 export type PanelActions = {
   refresh: () => void;
   notice: (value: string) => void;
   cite: (row: Row, text?: string) => void;
-  open: (id: string, title: string) => boolean;
+  open: (id: string, title: string, edit?: Row) => boolean;
   send: (text: string, refs?: Ref[], reply?: string) => Promise<void>;
 };
 
@@ -65,11 +65,13 @@ function RecordValue({row}: {row: Row}) {
   return <span>{row.local_date}</span>;
 }
 
-export function MetricPanel({metric, boot, epoch, actions, side, setSide}: {
+export function MetricPanel({metric, boot, epoch, actions, side, setSide, editRequest}: {
   metric: string; boot: Bootstrap; epoch: number; actions: PanelActions; side: string; setSide: (side: string) => void;
+  editRequest?: {row: Row};
 }) {
   const [range, setRange] = useState(30);
   const [edit, setEdit] = useState<Row | "new" | null>(null);
+  useEffect(() => {if (editRequest) setEdit(editRequest.row);}, [editRequest]);
   const [selected, setSelected] = useState<string>();
   const [result, setResult] = useState<Result>();
   const path = `/metrics?metric=${metric}&side=${side}${range ? "&start=" + offsetDay(boot.local_date, 1 - range) : ""}`;
@@ -94,7 +96,7 @@ export function MetricPanel({metric, boot, epoch, actions, side, setSide}: {
       {metric === "bmi" && current?.height_source && <p className="muted">身高 {current.height_source.local_date} · 体重 {current.local_date}</p>}
     </div>{metric !== "bmi" && <button className="primary" onClick={() => setEdit("new")}><Plus size={16}/>记录</button>}</div>
     {(metric === "arm" || metric === "leg") && <div className="segmented" aria-label="侧别">{Object.entries(sideNames).map(([key, text]) =>
-      <button key={key} aria-pressed={side === key} onClick={() => {setSide(key); setSelected(undefined); setEdit(null);}}>{text}</button>)}</div>}
+      <button key={key} aria-pressed={side === key} onClick={() => {setSide(key);}}>{text}</button>)}</div>}
     {edit && <Form key={edit === "new" ? "new" : edit.id} onSubmit={save} label={edit === "new" ? "保存测量" : "保存修改"}
       onSuccess={() => {setEdit(null); actions.refresh(); actions.notice("测量已保存");}}>
       <div className="form-grid">
@@ -109,9 +111,10 @@ export function MetricPanel({metric, boot, epoch, actions, side, setSide}: {
     <ErrorLine error={error}/>
     <div className="section-heading"><h3>测量趋势</h3><div className="segmented">{[7,30,90,0].map(n =>
       <button key={n} aria-pressed={range === n} onClick={() => setRange(n)}>{n ? n + "天" : "全部"}</button>)}</div></div>
-    {data?.trend.length ? <Chart points={data.trend} onSelect={setSelected} selected={point?.id}/> :
+    {data?.trend.length ? <TrendChart points={data.trend} onSelect={setSelected} selected={point?.id}/> :
       <Empty title="暂无趋势数据" detail="记录后会在这里显示实际测量。"/>}
-    {data?.trend.length && <p className="muted">{data.change != null ? `窗口内变化 ${data.change > 0 ? "+" : ""}${data.change} ${unit} · ${data.records.length} 次测量` :
+    {!!data?.trend.length && <TrendStats points={data.trend} unit={unit}/>}
+    {!!data?.trend.length && <p className="muted">{data.change != null ? `窗口内变化 ${data.change > 0 ? "+" : ""}${data.change} ${unit} · ${data.records.length} 次测量` :
       "至少需要两个有效测量日期"}{data.note ? " · " + data.note : ""}</p>}
     {point && <div className="inset"><div className="section-heading"><div><strong><RecordValue row={point}/></strong>
       <p className="muted">{point.measured_at ? new Date(point.measured_at).toLocaleString("zh-CN", {timeZone: boot.account.timezone}) : point.local_date} · v{point.version} · {point.source}</p></div>
@@ -126,23 +129,45 @@ export function MetricPanel({metric, boot, epoch, actions, side, setSide}: {
   </div>;
 }
 
-function Chart({points, selected, onSelect}: {points: Row[]; selected?: string; onSelect: (id: string) => void}) {
+function TrendStats({points, unit}: {points: Row[]; unit: string}) {
+  const values = points.map(p => Number(p.value));
+  const stats = [["最低", Math.min(...values)], ["最高", Math.max(...values)],
+    ["平均", values.reduce((a,b) => a + b, 0) / values.length]] as const;
+  return <dl className="trend-stats">{stats.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd><Val value={value} unit={unit}/></dd></div>)}</dl>;
+}
+
+export function TrendChart({points, onSelect, selected, compact = false}: {
+  points: Row[]; selected?: string; onSelect?: (id: string) => void; compact?: boolean;
+}) {
+  const gradient = useId();
+  if (!points.length) return null;
   const low = Math.min(...points.map(p => p.value)), high = Math.max(...points.map(p => p.value));
-  const first = new Date(points[0].local_date! + "T00:00Z").getTime();
-  const span = new Date(points.at(-1)!.local_date! + "T00:00Z").getTime() - first;
-  const dots = points.map(p => ({
-    ...p, value: p.value as number, unit: p.unit as string,
-    x: span ? 17 + 326 * (new Date(p.local_date! + "T00:00Z").getTime() - first) / span : 180,
-    y: high !== low ? 123 - 96 * (p.value - low) / (high - low) : 73,
+  const utc = (p: Row) => Date.parse(p.local_date + "T00:00Z");
+  const first = utc(points[0]), span = utc(points.at(-1)!) - first;
+  const h = compact ? 48 : 160, plotBottom = compact ? 39 : 119;
+  const dots = points.map(p => ({p,
+    x: span ? 30 + 300 * (utc(p) - first) / span : 180,
+    y: high !== low ? plotBottom - (plotBottom - 10) * (p.value - low) / (high - low) : plotBottom / 2,
   }));
-  return <svg viewBox="0 0 360 145" className="chart" role="img" aria-label="已有测量数据的趋势折线">
-    {[30,65,100,135].map(y => <line key={y} x1="11" x2="349" y1={y} y2={y} className="chart-grid"/>)}
-    <polyline fill="none" points={dots.map(p => `${p.x},${p.y}`).join(" ")} className="chart-line"/>
-    {dots.map(p => <g role="button" tabIndex={0} onClick={() => onSelect(p.id)} onKeyDown={e => {if (e.key === "Enter" || e.key === " ") onSelect(p.id);}}
-      aria-label={`${p.local_date} ${p.value} ${p.unit}`} key={p.id}>
-      <circle cx={p.x} cy={p.y} r="11" fill="transparent"/>
-      <circle cx={p.x} cy={p.y} r={p.id === selected ? 5 : 3.5} className="chart-dot"/>
-    </g>)}
+  const path = dots.map(({x,y}, i) => (i ? "L" : "M") + x + "," + y).join(" ");
+  const middle = dots[Math.floor(dots.length / 2)];
+  const axis = dots.length <= 2 ? dots : [dots[0], middle, dots.at(-1)!].filter((t, i, all) =>
+    i !== 1 || (t.x - all[0].x > 58 && all[2].x - t.x > 58));
+  return <svg viewBox={"0 0 360 " + h} className={compact ? "mini-trend" : "chart"} role="group" aria-label="实际测量日期趋势">
+    <defs><linearGradient id={gradient} x2="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stopColor="#ff7a2f" stopOpacity=".26"/><stop offset="1" stopColor="#ff7a2f" stopOpacity="0"/>
+    </linearGradient></defs>
+    {!compact && [16,48,82,119].map(y => <line key={y} x1="14" x2="346" y1={y} y2={y} className="chart-grid"/>)}
+    {dots.length > 1 && <path d={path + " L" + dots.at(-1)!.x + "," + plotBottom + " L" + dots[0].x + "," + plotBottom + " Z"} fill={"url(#" + gradient + ")"}/>}
+    <path fill="none" d={path} className="chart-line"/>
+    {dots.map(({p,x,y}) => onSelect ? <g role="button" tabIndex={0} onClick={() => onSelect(p.id)}
+      onKeyDown={e => {if (e.key === "Enter" || e.key === " ") {e.preventDefault(); onSelect(p.id);}}}
+      aria-label={p.local_date + " " + p.value + " " + p.unit} key={p.id}>
+      <circle cx={x} cy={y} r="26" fill="transparent"/>
+      <circle cx={x} cy={y} r={p.id === selected ? 5.5 : 3.5} className="chart-dot"/>
+    </g> : <circle key={p.id} cx={x} cy={y} r="3" className="chart-dot"/>)}
+    {!compact && axis.map(({p,x}) => <text key={p.id} x={x} y={147} textAnchor="middle" className="chart-date">{p.local_date?.slice(5)}</text>)}
   </svg>;
 }
 
@@ -247,7 +272,7 @@ export function Intake({boot, epoch, actions}: {boot: Bootstrap; epoch: number; 
             "用户填写" : row.nutrition_source === "confirmed_match" ? "同品项换算" : row.nutrition_state === "failed" ? "估算失败" : "营养待估算"}{row.assumptions ? ` · ${row.assumptions}` : ""}</p>
           <div className="actions">
             <button className="subtle compact" onClick={() => setEdit(row)}>修改</button>
-            <button className="subtle compact" onClick={() => actions.cite(row)}>引用</button>
+            <button className="subtle compact" onClick={() => actions.cite(row)}>就此提问</button>
             {row.nutrition_state !== "ready" && row.nutrition_source !== "user_provided" &&
               <button className="subtle compact" onClick={() => void act(actions, () => command("meal_item.retry_estimate", {}, row), "补算任务已加入队列")}>补算营养</button>}
             <button className="subtle compact" onClick={() => deleteId === row.id ? void act(actions,
@@ -407,6 +432,7 @@ export function Review({boot, epoch, actions}: {boot: Bootstrap; epoch: number; 
       {r.snapshot.training.feelings?.length > 0 && <p>感受：{r.snapshot.training.feelings.join("、")}</p>}
       {r.report ? <p className="message-text">{r.report}</p> : <p className="muted">本次复盘包含统计数据。</p>}
       <div className="actions"><button className="subtle" onClick={() => requestReview(r.start, r.end)}>重新生成</button>
+        <button className="subtle" onClick={() => actions.cite(r)}>就此提问</button>
         <button className="subtle" onClick={() => actions.cite(r, "根据这份复盘，帮我生成训练调整草稿。")}>生成调整草稿</button></div>
     </article>)}
   </div>;
@@ -488,10 +514,10 @@ export function Account({boot, epoch, actions, onLogout}: {boot: Bootstrap; epoc
   </div>;
 }
 
-export type ComposerState = {text: string; ref?: {reference: Ref; label: string}; reply?: string};
-export function Chat({boot, epoch, actions, composer, setComposer, sending, sendError, focusKey}: {
+export type ComposerState = {text: string; ref?: {reference: Ref; related?: Ref[]; label: string}; reply?: string};
+export function ChatHistory({boot, epoch, actions, composer, setComposer, sending, open, focusInput}: {
   boot: Bootstrap; epoch: number; actions: PanelActions; composer: ComposerState; setComposer: (data: ComposerState) => void;
-  sending: boolean; sendError: string; focusKey: number;
+  sending: boolean; open: boolean; focusInput: () => void;
 }) {
   const {data, error} = useQuery<{items: Message[]; next_cursor: string | null}>("/conversation/messages", epoch);
   const {data: drafts} = useQuery<{items: Row[]}>("/drafts", epoch);
@@ -500,67 +526,117 @@ export function Chat({boot, epoch, actions, composer, setComposer, sending, send
   const [process, setProcess] = useState<string>();
   const [edit, setEdit] = useState<Row>();
   const [manualFeedback, setManualFeedback] = useState<Result>();
-  const end = useRef<HTMLDivElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const transcript = useRef<HTMLDivElement>(null);
   const messages = useMemo(() => Array.from(new Map([...history, ...(data?.items ?? [])].map(m => [m.id,m])).values())
     .sort((a,b) => a.seq - b.seq), [history,data]);
   const lastId = messages.at(-1)?.id;
-  useEffect(() => { end.current?.scrollIntoView({block: "nearest"}); }, [lastId, sending]);
-  useEffect(() => { if (focusKey > 0) input.current?.focus({preventScroll: true}); }, [focusKey]);
-  const send = () => {
-    if (!composer.text.trim() || sending) return;
-    void actions.send(composer.text, composer.ref ? [composer.ref.reference] : [], composer.reply).catch(() => {});
-  };
+  useEffect(() => {
+    if (open && transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [lastId, open, sending, process, edit]);
   const cursor = olderCursor === undefined ? data?.next_cursor : olderCursor;
-  const status = boot.runs.filter(r => ["running","queued","cancel_requested"].includes(r.state));
-  return <div className="chat">
-    <div className="chat-history">
-      <ErrorLine error={error}/>
-      {cursor && <div className="center"><button className="subtle" onClick={() => void api<{items: Message[]; next_cursor: string | null}>(
-        "/conversation/messages?cursor=" + cursor).then(r => {setOlderCursor(r.next_cursor);setHistory(items => [...r.items,...items]);})
-        .catch(e => actions.notice(showError(e)))}><History size={14}/>加载更早的消息</button></div>}
-      {data?.items.length === 0 && <div className="chat-intro">
-        <span className="intro-mark"><Sparkles size={24}/></span><h3>现在想记录什么？</h3>
-        <p>可以先告诉我身高、体重和目标，也可以直接记录一餐。</p>
-        <div className="suggestions">{["记录今天的体重","早餐吃了一个鸡蛋","帮我生成一周运动方案"].map(value => <button key={value}
-          onClick={() => {setComposer({...composer,text:value}); input.current?.focus();}}>{value}<ArrowUpRight size={14}/></button>)}</div>
-      </div>}
-      {messages.map((message, i) => <div key={message.id}>
-        {(i === 0 || message.local_date !== messages[i-1].local_date) && <p className="chat-date">{message.local_date}</p>}
-        <div className={`message ${message.role}`}>
-          {message.role === "assistant" && <span className="assistant-mark"><Sparkles size={15}/></span>}
-          <div className="message-content"><p className="message-text">{message.text}</p>
-            {message.cards.map((card, index) => <ChatCard key={index} card={card} actions={actions} drafts={drafts?.items ?? []}
-              onProcess={setProcess} onReply={run => {setComposer({...composer, reply: run}); input.current?.focus();}} onEdit={setEdit}/>)}
-            {message.role === "assistant" && <button className="text-button process-button" onClick={() => setProcess(message.run_id)}>查看执行过程 <ChevronDown size={13}/></button>}
-          </div>
+  return <div className="chat-history" ref={transcript}>
+    <ErrorLine error={error}/>
+    {cursor && <div className="center"><button className="subtle" onClick={() => void api<{items: Message[]; next_cursor: string | null}>(
+      "/conversation/messages?cursor=" + cursor).then(r => {setOlderCursor(r.next_cursor);setHistory(items => [...r.items,...items]);})
+      .catch(e => actions.notice(showError(e)))}><History size={14}/>加载更早的消息</button></div>}
+    {data?.items.length === 0 && <div className="chat-intro">
+      <span className="intro-mark"><Sparkles size={20}/></span><h3>现在想记录什么？</h3>
+      <p>可以先告诉我身高、体重和目标，也可以直接记录一餐。</p>
+      <div className="suggestions">{["记录今天的体重","早餐吃了一个鸡蛋","帮我生成一周运动方案"].map(value => <button key={value}
+        onClick={() => {setComposer({...composer,text:value}); focusInput();}}>{value}<ArrowUpRight size={14}/></button>)}</div>
+    </div>}
+    {messages.map((message, i) => <div key={message.id}>
+      {(i === 0 || message.local_date !== messages[i-1].local_date) && <p className="chat-date">{message.local_date}</p>}
+      <div className={message.role === "assistant" ? "message assistant" : "message user"}>
+        {message.role === "assistant" && <span className="assistant-mark"><Sparkles size={15}/></span>}
+        <div className="message-content"><p className="message-text">{message.text}</p>
+          {message.cards.map((card, index) => <ChatCard key={index} card={card} actions={actions} drafts={drafts?.items ?? []}
+            onProcess={setProcess} onReply={run => {setComposer({...composer, reply: run}); focusInput();}} onEdit={setEdit}/>)}
+          {message.role === "assistant" && <button className="text-button process-button" onClick={() => setProcess(message.run_id)}>查看执行过程 <ChevronDown size={13}/></button>}
         </div>
-      </div>)}
-      {edit && <FoodForm row={edit} day={boot.local_date} today={boot.local_date} actions={actions} onDone={r => {setEdit(undefined);setManualFeedback(r);}}/>}
-      {manualFeedback && <Undo result={manualFeedback} actions={actions}/>}
-      {process && <RunTrace runId={process} epoch={epoch} actions={actions} close={() => setProcess(undefined)}/>}
-      <div ref={end}/>
-    </div>
-    {status.length > 0 && <div className="chat-status" aria-live="polite">{status.map(r => <div className="section-heading" key={r.id}>
-      <span><Clock3 size={14}/>{runNames[r.state]}</span><div className="actions">
-        <button className="text-button" onClick={() => setProcess(r.id)}>过程</button>
-        <button className="text-button" disabled={r.state === "cancel_requested"} onClick={() => void act(actions,
-          () => api("/runs/" + r.id + "/cancel", {}), "停止请求已提交")}>停止</button></div>
-    </div>)}</div>}
-    <div className="composer">
+      </div>
+    </div>)}
+    {edit && <FoodForm row={edit} day={boot.local_date} today={boot.local_date} actions={actions} onDone={r => {setEdit(undefined);setManualFeedback(r);}}/>}
+    {manualFeedback && <Undo result={manualFeedback} actions={actions}/>}
+    {process && <RunTrace runId={process} epoch={epoch} actions={actions} close={() => setProcess(undefined)}/>}
+  </div>;
+}
+
+export function CommandInput({composer, setComposer, sending, sendError, actions, inputRef, onOpen}: {
+  composer: ComposerState; setComposer: (data: ComposerState) => void; sending: boolean; sendError: string;
+  actions: PanelActions; inputRef: RefObject<HTMLTextAreaElement | null>; onOpen: () => void;
+}) {
+  const composing = useRef(false);
+  function send() {
+    if (!composer.text.trim() || sending || composing.current) return;
+    const references = composer.ref ? [composer.ref.reference, ...(composer.ref.related ?? [])] : [];
+    void actions.send(composer.text, references, composer.reply).catch(() => {});
+  }
+  return <div className="composer">
+    {(composer.reply || composer.ref) && <div className="composer-chips">
       {composer.reply && <div className="composer-chip">补充原任务<button aria-label="移除任务关联" onClick={() => setComposer({...composer,reply:undefined})}><X size={14}/></button></div>}
       {composer.ref && <div className="composer-chip">{composer.ref.label} · v{composer.ref.reference.version}
         <button aria-label="移除引用" onClick={() => setComposer({...composer,ref:undefined})}><X size={14}/></button></div>}
-      <ErrorLine error={sendError}/>
-      <form className="compose-box" onSubmit={e => {e.preventDefault();send();}}>
-        <textarea ref={input} rows={2} maxLength={8000} value={composer.text} placeholder="记录一餐，或说说想调整什么…"
-          aria-label="消息" onChange={e => setComposer({...composer,text:e.target.value})} onKeyDown={e => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {e.preventDefault();send();}
-          }}/>
-        <button type="submit" className="send-button" aria-label="发送消息" disabled={!composer.text.trim() || sending}><Send size={17}/></button>
-      </form>
-      <p className="compose-footer">{sending ? "正在发送…" : "Enter 发送 · Shift + Enter 换行"}</p>
-    </div>
+    </div>}
+    <ErrorLine error={sendError}/>
+    <form className="compose-box" onSubmit={e => {e.preventDefault();send();}}>
+      <Sparkles size={18} className="compose-spark" aria-hidden="true"/>
+      <textarea ref={inputRef} rows={1} maxLength={8000} value={composer.text} placeholder="记录一餐，或说说想调整什么…"
+        aria-label="指令" onFocus={onOpen} onClick={onOpen} onChange={e => setComposer({...composer,text:e.target.value})}
+        onCompositionStart={() => {composing.current = true;}} onCompositionEnd={() => {composing.current = false;}}
+        onKeyDown={e => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !composing.current) {
+            e.preventDefault();send();
+          }
+        }}/>
+      <button type="submit" className="send-button" aria-label="发送消息" disabled={!composer.text.trim() || sending}><Send size={17}/></button>
+    </form>
+    {sending && <span className="sr-only" role="status">正在发送</span>}
+  </div>;
+}
+
+export function ActiveRuns({runs, epoch, actions}: {runs: Run[]; epoch: number; actions: PanelActions}) {
+  const [stopping, setStopping] = useState<string>();
+  const [receipt, setReceipt] = useState<Run>();
+  const [process, setProcess] = useState<string>();
+  const settledId = receipt?.state === "cancel_requested" && !runs.some(r => r.id === receipt.id) ? receipt.id : undefined;
+  useEffect(() => {
+    if (!settledId) return;
+    let current = true;
+    api<Run>("/runs/" + settledId).then(run => { if (current) setReceipt(run); }).catch(() => {});
+    return () => { current = false; };
+  }, [settledId, epoch]);
+  const items = receipt && !runs.some(r => r.id === receipt.id) ? [...runs, receipt] : runs;
+  return <div className="active-runs">
+    {!items.length && <p className="muted">当前没有运行任务</p>}
+    {items.map(r => <div key={r.id} className="active-run">
+      <span><Clock3 size={16}/>{runNames[r.state] ?? r.state}</span>
+      <button className="subtle compact" onClick={() => setProcess(r.id)}>查看过程</button>
+      {["queued", "running", "waiting_input", "cancel_requested"].includes(r.state) &&
+        <button className="subtle compact" disabled={r.state === "cancel_requested" || stopping === r.id} onClick={async () => {
+          setStopping(r.id);
+          try {
+            const result = await api<Run>("/runs/" + r.id + "/cancel", {});
+            setReceipt(result); actions.refresh();
+          } catch (error) { actions.notice(showError(error)); }
+          finally { setStopping(undefined); }
+        }}>停止</button>}
+    </div>)}
+    {process && <RunTrace runId={process} epoch={epoch} actions={actions} close={() => setProcess(undefined)}/>}
+  </div>;
+}
+
+function CardMenu({name, children}: {name: string; children: (close: () => void) => ReactNode}) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  function close() {setOpen(false); button.current?.focus();}
+  return <div className="card-options" onKeyDown={e => {
+    if (open && e.key === "Escape") {e.preventDefault();e.stopPropagation();close();}
+  }}>
+    <button type="button" className="icon-btn" ref={button} aria-label={name + "的操作"} aria-expanded={open} aria-controls={id}
+      onClick={() => setOpen(value => !value)}><MoreHorizontal size={18}/></button>
+    {open && <div className="card-option-list" id={id}>{children(close)}</div>}
   </div>;
 }
 
@@ -582,7 +658,8 @@ function ChatCard({card, actions, drafts, onProcess, onReply, onEdit}: {card: Ca
   const inPlace = (row: Row) => {
     if (row.resource_type === "meal_item" && row.current_version !== row.version) actions.open("intake","饮食记录");
     else if (row.resource_type === "meal_item") onEdit(row);
-    else if (row.resource_type === "measurement") actions.open("metric-" + row.metric, metricNames[row.metric]);
+    else if (row.resource_type === "measurement") actions.open("metric-" + row.metric, metricNames[row.metric],
+      row.current_version === row.version ? row : undefined);
   };
   return <div className="chat-cards">
     {card.result.plan && <article className="inset chat-card"><strong>已采用 · 正式 v{card.result.schedule_version}</strong>
@@ -590,27 +667,39 @@ function ChatCard({card, actions, drafts, onProcess, onReply, onEdit}: {card: Ca
       <button className="subtle" onClick={() => actions.open("plans","当前方案")}>查看方案与历史</button></article>}
     {visible.map(row => row.resource_type === "draft" ? (row.state === "draft" ? <DraftCard key={row.id} draft={row}
       current={drafts.find(d => d.id === row.id)} actions={actions}/> : null) :
-      <article className="inset chat-card" key={row.id}><div className="section-heading">
-        <strong>{displayName(row)}</strong><span className="tag"><Check size={12}/>{row.deleted ? "已删除" :
-          row.resource_type === "meal_item" && card.command_type === "meal_item.set_estimate" ? "估算已保存" : "已提交"} · v{row.version}</span></div>
-        {row.current_version !== row.version && <p className="muted">历史快照 · {row.current_deleted ? "记录已删除" :
-          row.resource_type === "meal_item" && row.current_local_date && row.current_local_date !== row.local_date ?
-            "已移至 " + row.current_local_date : "当前版本 v" + row.current_version}</p>}
-        <p className="muted">{row.resource_type === "memory" ? row.content : row.resource_type === "review" ?
-          `${row.start} 至 ${offsetDay(row.end,-1)}` : <>{row.local_date && row.resource_type !== "meal_item" ? row.local_date + " · " : ""}<RecordValue row={row}/></>}</p>
-        {row.nutrition && <Nutrition values={row.nutrition}/>}
-        {row.resource_type === "meal_item" && <p className="muted">{row.nutrition_state === "pending" ? "营养待估算" :
-         row.nutrition_state === "failed" ? "估算失败" : row.nutrition_source === "model_estimate" ? "模型估算" : "营养已记录"}
-         {row.assumptions ? " · " + row.assumptions : ""}</p>}
-        {row.resource_type === "review" && <button className="subtle" onClick={() => actions.open("reviews","周期复盘")}>查看复盘</button>}
-        {row.resource_type === "memory" && <button className="subtle" onClick={() => actions.open("account","账户与档案")}>查看记忆</button>}
-        {["measurement","meal_item"].includes(row.resource_type) && !row.deleted && !row.current_deleted && <div className="actions">
-          <button className="subtle compact" onClick={() => inPlace(row)}>{row.current_version === row.version ? "修改" : "查看当前记录"}</button>
-          {row.current_version === row.version && <><button className="subtle compact" onClick={() => actions.cite(row)}>就此提问</button>
-          <button className="subtle compact" onClick={() => confirm === row.id ? void act(actions, async () => {
-            setDeletion(await command("record.delete", {resource_type: row.resource_type}, row));
-          }, "记录已删除", () => setConfirm(undefined)) : setConfirm(row.id)}>{confirm === row.id ? "确认删除" : "删除"}</button></>}
-        </div>}
+      <article className="chat-card" key={row.id}>
+        <div className="chat-record-line">
+          <div><strong>{displayName(row)}</strong>
+            {["measurement", "meal_item"].includes(row.resource_type) && <p className="muted"><RecordValue row={row}/></p>}
+            {row.resource_type === "review" && <p className="muted">{row.start} 至 {offsetDay(row.end,-1)}</p>}
+            {row.resource_type === "memory" && <p className="muted">{row.content}</p>}
+          </div>
+          <span className="tag"><Check size={12}/>{row.deleted ? "已删除" : row.current_deleted ? "记录已删除" :
+            row.current_version !== row.version ? "历史快照" : row.resource_type === "meal_item" ? (
+              row.nutrition_state === "ready" ? (row.nutrition_source === "model_estimate" ? "模型估算" : "已记录") :
+              row.nutrition_state === "failed" ? "估算失败" : "营养待估算") : "已提交"}</span>
+          {!row.deleted && !row.current_deleted && ["measurement","meal_item","review","memory"].includes(row.resource_type) &&
+            <CardMenu name={displayName(row)}>{close => <>
+              {["measurement","meal_item"].includes(row.resource_type) && <>
+                <button onClick={() => {close(); inPlace(row);}}>{row.current_version === row.version ? "修改" : "查看当前记录"}</button>
+                {row.current_version === row.version && <><button onClick={() => {close(); actions.cite(row);}}>就此提问</button>
+                <button onClick={() => confirm === row.id ? void act(actions, async () => setDeletion(await command(
+                  "record.delete", {resource_type: row.resource_type}, row)), "记录已删除", () => {setConfirm(undefined); close();}) :
+                  setConfirm(row.id)}>{confirm === row.id ? "确认删除" : "删除"}</button></>}
+              </>}
+              {row.resource_type === "review" && <>
+                <button onClick={() => {close(); actions.open("reviews","周期复盘");}}>查看复盘</button>
+                {row.current_version === row.version && <button onClick={() => {close(); actions.cite(row);}}>就此提问</button>}
+              </>}
+              {row.resource_type === "memory" && <button onClick={() => {close(); actions.open("account","账户与档案");}}>查看记忆</button>}
+            </>}</CardMenu>}
+        </div>
+        {row.resource_type === "meal_item" && (row.nutrition || row.assumptions) && <details className="record-nutrition">
+          <summary>营养详情</summary>{row.nutrition && <Nutrition values={row.nutrition}/>}
+          {row.assumptions && <p className="muted">{row.assumptions}</p>}
+        </details>}
+        {row.resource_type === "meal_item" && row.current_local_date && row.current_local_date !== row.local_date &&
+          <p className="muted">已移至 {row.current_local_date}</p>}
       </article>)}
     <Undo result={card} actions={actions}/>{deletion && <Undo result={deletion} actions={actions}/>}
   </div>;

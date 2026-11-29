@@ -1,26 +1,26 @@
-import { Activity, ArrowRight, ArrowUpRight, CalendarDays, ChartNoAxesCombined, ChevronRight, CircleHelp, CircleUserRound, Crosshair,
-  Dumbbell, Layers3, LogIn, MessageCircle, Minus, Plus, RotateCcw, ScanLine, Sparkles, Utensils } from "lucide-react";
-import { Component, type FormEvent, type PointerEvent, type ReactNode, Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Activity, CalendarDays, ChartNoAxesCombined, ChevronRight, CircleUserRound, Clock3,
+  Dumbbell, LogIn, MessageCircle, Utensils, X, Zap } from "lucide-react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { api, ApiError, type Bootstrap, convertReference, metricNames, metricUnits, offsetDay, type Ref, type Row, runNames, saveValue, showError,
-  sideNames, storeValue } from "./api";
-import { Account, Chat, type ComposerState, Intake, MetricPanel, type PanelActions, Plans, Review, useQuery } from "./panels";
-import { Panel, useWindows } from "./windows";
+import { api, ApiError, type Bootstrap, convertReference, displayName, metricNames, metricUnits, type Ref, type Row,
+  runNames, saveValue, showError, sideNames, storeValue } from "./api";
+import { Account, ActiveRuns, ChatHistory, CommandInput, type ComposerState, Intake, MetricPanel, type PanelActions, Plans, Review } from "./panels";
+import { Stage, StillBody } from "./stage";
+import { Dashboard } from "./dashboard";
 import "./style.css";
 
-const Human = lazy(() => import("./human"));
-const pointerLabels = {height: [19,21,42,12], chest: [19,39,45,34], waist: [19,57,46,46], hips: [19,75,45,57],
-  weight: [81,20,58,21], bmi: [81,35,56,31], body_fat: [81,50,55,44], arm: [81,65,62,46], leg: [81,80,56,75]} as const;
-const corePanels = [
+const dock = [
   {id: "chat", title: "主对话", label: "对话", icon: MessageCircle},
-  {id: "metrics", title: "身体指标", label: "身体指标", icon: Activity},
+  {id: "metrics", title: "身体指标", label: "指标", icon: Activity},
   {id: "intake", title: "饮食记录", label: "饮食", icon: Utensils},
   {id: "plans", title: "当前方案", label: "方案", icon: Dumbbell},
   {id: "reviews", title: "周期复盘", label: "复盘", icon: ChartNoAxesCombined},
   {id: "account", title: "账户与档案", label: "账户", icon: CircleUserRound},
 ];
 
-function Logo() { return <div className="brand"><span className="brand-mark"><Activity size={22}/></span><span>LifeCut</span></div>; }
+function Logo() {
+  return <div className="brand"><span className="brand-mark"><Zap size={19}/></span><span>LifeCut</span></div>;
+}
 
 function App() {
   const [boot, setBoot] = useState<Bootstrap>();
@@ -115,7 +115,7 @@ function Login({onLogin, error: systemError}: {onLogin: () => Promise<void>; err
     finally {setPending(false);}
   }
   return <main className="login-page">
-    <div className="login-visual" aria-hidden="true"><div className="login-orbit one"/><div className="login-orbit two"/><Silhouette/></div>
+    <div className="login-visual" aria-hidden="true"><div className="login-orbit one"/><div className="login-orbit two"/><div className="login-figure"><StillBody/></div></div>
     <section className="login-card"><Logo/><div><p className="eyebrow">个人身体数据桌面</p><h1>进入 LifeCut</h1></div>
       <form className="detail-form" onSubmit={submit}>
         <label>用户名<input autoComplete="username" name="username" required maxLength={120}/></label>
@@ -127,33 +127,122 @@ function Login({onLogin, error: systemError}: {onLogin: () => Promise<void>; err
   </main>;
 }
 
-function Desktop({boot, epoch, refresh, onLogout, externalError}: {boot: Bootstrap; epoch: number; refresh: () => void; onLogout: () => void; externalError: string}) {
-  const owner = boot.account.id;
-  const inputKey = "lifecut-input-" + owner;
-  const pendingKey = "lifecut-pending-" + owner;
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const update = () => setMatches(media.matches);
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
+function Desktop({boot, epoch, refresh, onLogout, externalError}: {
+  boot: Bootstrap; epoch: number; refresh: () => void; onLogout: () => void; externalError: string;
+}) {
+  const owner = boot.account.id, inputKey = "lifecut-input-" + owner, pendingKey = "lifecut-pending-" + owner;
   const [notice, setNotice] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const notify = useCallback((value: string) => {
-    setNotice(value); clearTimeout(timer.current);timer.current = setTimeout(() => setNotice(""), 4600);
+    setNotice(value);clearTimeout(timer.current);timer.current = setTimeout(() => setNotice(""), 4400);
   }, []);
-  const wm = useWindows(owner, notify);
+  const [surface, setSurface] = useState<string>();
+  const [details, setDetails] = useState<Record<string, string>>({});
+  const [lastDetail, setLastDetail] = useState<string>();
+  const [metricEdits, setMetricEdits] = useState<Record<string, {row: Row}>>({});
   const [composer, setComposer] = useState<ComposerState>(() => storeValue(inputKey, {text:""}));
-  const [focusKey, setFocus] = useState(0);
   const [sides, setSides] = useState<Record<string,string>>(() => storeValue("lifecut-sides-" + owner, {}));
-  const [activeMetric, setActiveMetric] = useState("");
   const [sending, setSending] = useState(false);
-  const inFlight = useRef(false);
   const [sendError, setSendError] = useState("");
-  const [viewportEnabled, setViewportEnabled] = useState(!wm.mobile);
-  const filtered = wm.windows.filter(w => !w.minimized);
-  const active = filtered.reduce((chosen, item) => !chosen || item.z > chosen.z ? item : chosen, filtered[0]);
-  const runnable = boot.runs.find(r => r.state !== "waiting_input");
-  const {data: miniFood} = useQuery<{days: any[]}>(`/meals?local_date=${boot.local_date}`, epoch);
-  const {data: drafts} = useQuery<{items: Row[]}>("/drafts", epoch);
+  const [historyMounted, setHistoryMounted] = useState(false);
+  const [taskMounted, setTaskMounted] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const taskTitle = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const workspace = useRef<HTMLDivElement>(null);
+  const dockBar = useRef<HTMLDivElement>(null);
+  const inFlight = useRef(false);
+  const mobile = useMedia("(max-width: 1023px)");
+  const reducedMotion = useMedia("(prefers-reduced-motion: reduce)");
+  const activeDetail = surface && surface in details ? surface : undefined;
+  const chatOpen = surface === "chat", tasksOpen = surface === "tasks";
+  const runnable = boot.runs.find(r => r.state === "running") ?? boot.runs[0];
+  const dateLabel = new Intl.DateTimeFormat("zh-CN", {month:"long",day:"numeric",weekday:"long",timeZone:"UTC"})
+    .format(new Date(boot.local_date + "T12:00:00Z"));
+
   useEffect(() => {saveValue(inputKey, composer);}, [inputKey, composer]);
   useEffect(() => {saveValue("lifecut-sides-" + owner, sides);}, [owner, sides]);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const applyComposer = (value: ComposerState) => {setComposer(value);setSendError("");};
+  useEffect(() => {
+    const root = workspace.current, bar = dockBar.current;
+    if (!root || !bar) return;
+    function viewport() {
+      const visible = window.visualViewport;
+      root?.style.setProperty("--keyboard-inset", mobile && visible ?
+        Math.max(0, window.innerHeight - visible.height - visible.offsetTop) + "px" : "0px");
+      root?.style.setProperty("--visible-height", visible ? visible.height + "px" : "100dvh");
+    }
+    const observer = new ResizeObserver(() => root.style.setProperty("--dock-height", bar.offsetHeight + "px"));
+    observer.observe(bar);
+    window.visualViewport?.addEventListener("resize", viewport);
+    window.visualViewport?.addEventListener("scroll", viewport);
+    viewport();
+    return () => {
+      observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", viewport);
+      window.visualViewport?.removeEventListener("scroll", viewport);
+    };
+  }, [mobile]);
+
+  function focusInput() {input.current?.focus({preventScroll: true});}
+  function openChat() {
+    if (!chatOpen && document.activeElement instanceof HTMLElement &&
+        !document.activeElement.closest(".detail-drawer, .chat-drawer, .task-drawer"))
+      opener.current = document.activeElement;
+    setHistoryMounted(true);
+    setSurface("chat");
+  }
+  function openDetail(id: string, name: string, edit?: Row) {
+    const trigger = document.activeElement;
+    opener.current = trigger instanceof HTMLElement && trigger.matches("button") &&
+      !trigger.closest(".detail-drawer,.chat-drawer,.task-drawer") ? trigger :
+      document.querySelector<HTMLElement>(id.startsWith("metric-") ? '[data-anchor="' + id.slice(7) + '"]' : '[data-dock="' + id + '"]');
+    setDetails(old => id in old ? old : {...old,[id]:name});
+    if (edit) {
+      if (edit.side) setSides(old => ({...old,[id.slice(7)]:edit.side}));
+      setMetricEdits(old => ({...old,[id]:{row:edit}}));
+    }
+    setLastDetail(id);
+    setSurface(id);
+    requestAnimationFrame(() => {
+      if (!title.current?.closest("[inert]")) title.current?.focus({preventScroll: true});
+    });
+    return true;
+  }
+  function openMetric(key: string) {openDetail("metric-" + key, metricNames[key]);}
+  function dismiss() {
+    if (!surface) return;
+    setSurface(undefined);
+    const target = opener.current;
+    requestAnimationFrame(() => {
+      if (workspace.current?.querySelector(".d2-drawer[data-open='true']")) return;
+      if (target?.isConnected && target !== input.current && !target.closest("[hidden],[inert]") && target !== document.body)
+        target.focus({preventScroll: true});
+      else document.querySelector<HTMLElement>('[data-dock="' + (tasksOpen ? "tasks" : "chat") + '"]')?.focus({preventScroll: true});
+    });
+  }
+  function closeDetail() {if (activeDetail) dismiss();}
+  useEffect(() => {
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && surface) {e.preventDefault();dismiss();}
+    }
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  });
+
   const send = async (text: string, references: Ref[] = [], reply_to_run_id?: string) => {
     if (inFlight.current || !text.trim()) return;
     const payload = {text: text.trim(), references, reply_to_run_id};
@@ -165,7 +254,7 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {boot: Bootstr
     try {
       await api("/messages", {...payload, client_message_id: id}, id);
       localStorage.removeItem(pendingKey);
-      setComposer(cur => cur.text.trim() === payload.text || cur.reply === reply_to_run_id && reply_to_run_id ?
+      setComposer(cur => cur.text.trim() === payload.text || (cur.reply === reply_to_run_id && reply_to_run_id) ?
         {text: ""} : cur);
       refresh();
     } catch (e) {
@@ -174,173 +263,111 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {boot: Bootstr
     } finally {inFlight.current = false;setSending(false);}
   };
   const actions: PanelActions = {
-    refresh, notice: notify, open: wm.open, send,
+    refresh, notice: notify, open: openDetail, send,
     cite(row, text) {
-      wm.open("chat", "主对话");
+      openChat();
+      const heightBasis = row.unit === metricUnits.bmi ? row.height_source as Row | undefined : undefined;
       setComposer(c => ({...c, text: text ?? c.text, ref: row.id ? {
-        reference: convertReference(row), label: row.metric ? metricNames[row.metric] : row.food ?? (row.resource_type === "draft" ?
-          "方案草稿" : row.resource_type === "review" ? "周期复盘" : "记录")
+        reference: convertReference(row),
+        related: heightBasis ? [convertReference(heightBasis)] : undefined,
+        label: heightBasis ? "BMI（体重和身高）" : displayName(row),
       } : undefined}));
-      setFocus(k => k + 1);
+      requestAnimationFrame(focusInput);
     },
   };
-  function openMetric(metric: string) {
-    if (wm.open("metric-" + metric, metricNames[metric])) setActiveMetric(metric);
-  }
-  const latest = Object.values(boot.metrics ?? {}).flatMap(group => Object.values(group)).filter(Boolean)
-    .sort((a,b) => (b.updated_at ?? "").localeCompare(a.updated_at ?? ""))[0];
-  const food = miniFood?.days[0];
-  const showIntro = !Object.values(boot.metrics).some(m => Object.keys(m).length) && !boot.profile.version;
-  const dateLabel = new Intl.DateTimeFormat("zh-CN", {month:"long",day:"numeric",weekday:"long",timeZone:"UTC"})
-    .format(new Date(boot.local_date + "T12:00:00Z"));
-  return <div className="desktop">
-    <header className="topbar"><Logo/><div className="top-right">
-      <span className="top-date"><CalendarDays size={15}/>{dateLabel}</span>
-      <button className="account-button" aria-label="打开账户" onClick={() => wm.open("account","账户与档案")}>
-        <CircleUserRound size={18}/><span>{boot.profile.name ?? boot.account.username}</span></button>
-    </div></header>
-    <main className="workspace">
-      <div className="workspace-title"><div>
-        <h1>身体数据桌面</h1><p>{showIntro ? "先记录一次测量，或从今天的一餐开始。" : latest?.local_date ? `最近一次测量 · ${latest.local_date}` : "记录与查看你的身体测量。"}</p>
-      </div><button className="outline" onClick={() => wm.open("metrics","身体指标")}><Layers3 size={16}/>全部指标</button></div>
-      <div className="workspace-grid">
-        <Scene boot={boot} sides={sides} activeMetric={activeMetric} openMetric={openMetric} enabled={viewportEnabled}
-          mobile={wm.mobile} changeEnabled={setViewportEnabled}/>
-        <aside className="sidebar" aria-label="快捷入口和状态">
-          <section className="side-card quick"><span className="side-icon"><Sparkles size={19}/></span>
-            <h2>从一句话开始</h2><p>记录身体数据、补记饮食，或调整这一周的训练安排。</p>
-            <button className="primary" data-chat-launcher onClick={() => wm.open("chat","主对话")}>
-              <MessageCircle size={17}/>打开对话<ArrowRight size={16}/>
-            </button>
-          </section>
-          <section className="side-card today"><div className="aside-heading"><span><Utensils size={16}/>今日饮食</span><button className="icon-btn"
-            aria-label="打开饮食" onClick={() => wm.open("intake","饮食记录")}><ArrowUpRight size={16}/></button></div>
-            <div className="today-value">{food?.totals.kcal != null ? Math.round(food.totals.kcal).toLocaleString("zh-CN") : "—"} <small>kcal</small></div>
-            <p>{food?.item_count ? `已记录摄入 · ${food.item_count} 项${food.estimated ? " · 含估算" : ""}${food.missing_count ? ` · ${food.missing_count} 项待补` : ""}` : "今日未记录饮食"}</p>
-          </section>
-          <section className="side-card routine"><div className="aside-heading"><span><Dumbbell size={17}/>运动方案</span><button className="icon-btn"
-            aria-label="打开方案" onClick={() => wm.open("plans","当前方案")}><ArrowUpRight size={16}/></button></div>
-            <p>{boot.plans.workout.current ? `正式 v${boot.plans.workout.current.plan.schedule_version}` :
-              drafts?.items.some(r => r.kind === "workout") ? "草稿等待采用" : "暂无生效方案"}</p>
-            {boot.reminders.length > 0 && <button className="reminder-link" onClick={() => wm.open("reviews","周期复盘")}>
-              <CalendarDays size={15}/>上周复盘待处理<ChevronRight size={15}/></button>}
-          </section>
-        </aside>
+  const applyComposer = (value: ComposerState) => {setComposer(value);setSendError("");};
+  return <div className={"d2-desktop" + (activeDetail ? " has-detail" : "") + (chatOpen ? " chat-open" : "")} ref={workspace}>
+    <header className="topbar"><Logo/>
+      <div className="thermal-legend"><span>人体示意</span><i aria-hidden="true"/></div>
+      <div className="top-right">
+        <span className="top-date"><CalendarDays size={15}/>{dateLabel}</span>
+        <button className="account-button" aria-label="打开账户档案" onClick={() => openDetail("account","账户与档案")}>
+          <CircleUserRound size={18}/><span>{boot.profile.name ?? boot.account.username}</span></button>
       </div>
+    </header>
+    <main className="d2-workspace" onClick={e => {if (e.target === e.currentTarget) closeDetail();}}>
+      <h1 className="sr-only">身体数据桌面</h1>
+      <Stage boot={boot} sides={sides} selected={activeDetail?.startsWith("metric-") ? activeDetail.slice(7) : undefined}
+        openMetric={openMetric} closeDetail={closeDetail} mobile={mobile} reducedMotion={reducedMotion} covered={!!surface}/>
+      <Dashboard boot={boot} epoch={epoch} open={openDetail} openMetric={openMetric} concealed={Boolean(activeDetail) && !mobile}/>
     </main>
-    <footer className="dock-shell">
-      {wm.windows.some(w => w.minimized || w.id.startsWith("metric-")) && <div className="window-strip" aria-label="打开的详情窗口">
-        {wm.windows.filter(w => w.minimized || w.id.startsWith("metric-")).map(w => <button key={w.id} className="outline compact"
-          onClick={() => wm.open(w.id,w.title)}>{w.minimized && <Minus size={12}/>} {w.title}</button>)}
-      </div>}
-      <nav className="dock" aria-label="工作台入口">{corePanels.map(({id,title,label,icon: Icon}) => {
-        const selected = filtered.some(w => w.id === id && (!wm.mobile || w.id === active?.id));
-        const count = id === "chat" ? boot.runs.length : id === "plans" ? drafts?.items.length : id === "reviews" ? boot.reminders.length : undefined;
-        return <button key={id} aria-label={title} data-chat-launcher={id === "chat" ? "" : undefined}
-          aria-pressed={selected} className={selected ? "dock-selected" : undefined} onClick={() => wm.open(id,title)}>
-          <span className="dock-icon"><Icon size={20}/>{!!count && <i/>}</span><span>{label}</span></button>;
-      })}</nav>
-      <div className="dock-status"><span className={runnable ? "indicator active" : "indicator"}/>
-        {runnable ? runNames[runnable.state] : "记录已连接"}</div>
+    <div className="drawer-backdrop" data-open={mobile && !!surface} aria-hidden="true" onClick={dismiss}/>
+    <aside className="d2-drawer detail-drawer" id="detail-drawer" data-open={!!activeDetail} inert={!activeDetail} aria-labelledby="detail-title">
+      <header className="drawer-head"><h2 id="detail-title" ref={title} tabIndex={-1}>{lastDetail && details[lastDetail]}</h2>
+        <button type="button" className="icon-btn" aria-label="收起详情" onClick={dismiss}><X size={20}/></button></header>
+      <div className="drawer-body">
+        {Object.keys(details).map(id => <section key={id} hidden={id !== lastDetail}>
+          {id === "metrics" && <div className="details metrics-list">
+            {Object.keys(metricNames).map(key => <button className="metric-list-item" key={key} onClick={() => openMetric(key)}>
+              <span>{metricNames[key]}{["arm","leg"].includes(key) ? " · " + sideNames[sides[key] ?? "unspecified"] : ""}</span>
+              <span>{boot.metrics[key]?.[sides[key] ?? "unspecified"] ?
+                boot.metrics[key][sides[key] ?? "unspecified"].value + " " + metricUnits[key] : "未记录"}<ChevronRight size={16}/></span>
+            </button>)}
+          </div>}
+          {id.startsWith("metric-") && <SidedMetric metric={id.slice(7)} boot={boot} epoch={epoch} actions={actions}
+            side={sides[id.slice(7)] ?? "unspecified"} setSide={side => setSides(old => ({...old,[id.slice(7)]:side}))}
+            editRequest={metricEdits[id]}/>}
+          {id === "intake" && <Intake boot={boot} epoch={epoch} actions={actions}/>}
+          {id === "plans" && <Plans boot={boot} epoch={epoch} actions={actions}/>}
+          {id === "reviews" && <Review boot={boot} epoch={epoch} actions={actions}/>}
+          {id === "account" && <Account boot={boot} epoch={epoch} actions={actions} onLogout={onLogout}/>}
+        </section>)}
+      </div>
+    </aside>
+    <section className="d2-drawer chat-drawer" id="chat-drawer" data-open={chatOpen} inert={!chatOpen} aria-labelledby="chat-title">
+      <header className="drawer-head"><h2 id="chat-title">主对话</h2>
+        <button type="button" className="icon-btn" aria-label="收起对话" onClick={dismiss}><X size={20}/></button></header>
+      {historyMounted && <ChatHistory boot={boot} epoch={epoch} actions={actions} composer={composer}
+        setComposer={applyComposer} sending={sending} open={chatOpen} focusInput={focusInput}/>}
+    </section>
+    <aside className="d2-drawer task-drawer" id="task-drawer" data-open={tasksOpen} inert={!tasksOpen} aria-labelledby="task-title">
+      <header className="drawer-head"><h2 tabIndex={-1} id="task-title" ref={taskTitle}>后台任务</h2>
+        <button type="button" className="icon-btn" aria-label="收起后台任务" onClick={dismiss}><X size={20}/></button></header>
+      {taskMounted && <ActiveRuns runs={boot.runs} epoch={epoch} actions={actions}/>}
+    </aside>
+    <footer className="d2-bottom">
+      <div className="bottom-inner" ref={dockBar}>
+        <CommandInput composer={composer} setComposer={applyComposer} sending={sending} sendError={sendError}
+          actions={actions} inputRef={input} onOpen={openChat}/>
+        <nav className="d2-dock" aria-label="工作台入口">
+          {dock.map(({id, title: name, label, icon: Icon}) => {
+            const active = surface === id || id === "metrics" && Boolean(activeDetail?.startsWith("metric-"));
+            return <button className="dock-button" data-dock={id} key={id} aria-label={name}
+              aria-expanded={active} aria-controls={id === "chat" ? "chat-drawer" : "detail-drawer"} onClick={() => {
+                if (surface === id) {dismiss();return;}
+                if (id === "chat") {openChat(); focusInput();}
+                else openDetail(id,name);
+              }}><Icon size={17}/><span>{label}</span>
+              {id === "reviews" && !!boot.reminders.length && <i className="dock-dot"/>}</button>;
+          })}
+          <button className="dock-button task-button" data-dock="tasks" data-running={runnable?.state === "running"}
+            aria-label={runnable ? "后台任务：" + runNames[runnable.state] : "后台任务"}
+            aria-expanded={tasksOpen} aria-controls="task-drawer" onClick={() => {
+              if (tasksOpen) {dismiss();return;}
+              opener.current = document.querySelector('[data-dock="tasks"]');
+              setTaskMounted(true);setSurface("tasks");
+              requestAnimationFrame(() => {
+                if (!taskTitle.current?.closest("[inert]")) taskTitle.current?.focus({preventScroll: true});
+              });
+            }}><Clock3 size={17}/><span>{runnable ? runNames[runnable.state] : "任务"}</span>
+            {runnable && <i className="dock-dot" key={runnable.id}/>}</button>
+        </nav>
+      </div>
     </footer>
-    {wm.windows.map(w => <Panel key={w.id} win={w} mobile={wm.mobile} inactive={wm.mobile && active?.id !== w.id}
-      patch={delta => wm.patch(w.id,delta)} activate={() => wm.activate(w.id)} close={() => wm.close(w.id)}>
-      {w.id === "chat" && <Chat boot={boot} epoch={epoch} actions={actions} composer={composer} setComposer={applyComposer}
-        sending={sending} sendError={sendError} focusKey={focusKey}/>}
-      {w.id === "metrics" && <div className="details"><div className="section-heading"><h3>身体指标</h3>
-        <button className="subtle" onClick={() => wm.open("metric-weight","体重")}><Plus size={16}/>记录体重</button></div>
-        {Object.keys(metricNames).map(key => <button className="metric-list-item" key={key} onClick={() => openMetric(key)}>
-          <span>{metricNames[key]}{["arm","leg"].includes(key) ? ` · ${sideNames[sides[key] ?? "unspecified"]}` : ""}</span>
-          <span>{boot.metrics[key]?.[sides[key] ?? "unspecified"] ?
-            `${boot.metrics[key][sides[key] ?? "unspecified"].value} ${metricUnits[key]}` : "未记录"}<ChevronRight size={16}/></span></button>)}
-      </div>}
-      {w.id.startsWith("metric-") && <MetricPanel metric={w.id.slice(7)} boot={boot} epoch={epoch} actions={actions}
-        side={sides[w.id.slice(7)] ?? "unspecified"} setSide={side => setSides(old => ({...old,[w.id.slice(7)]:side}))}/>}
-      {w.id === "intake" && <Intake boot={boot} epoch={epoch} actions={actions}/>}
-      {w.id === "plans" && <Plans boot={boot} epoch={epoch} actions={actions}/>}
-      {w.id === "reviews" && <Review boot={boot} epoch={epoch} actions={actions}/>}
-      {w.id === "account" && <Account boot={boot} epoch={epoch} actions={actions} onLogout={onLogout}/>}
-    </Panel>)}
     {(notice || externalError) && <div className="toast" role="status">{notice || externalError}</div>}
   </div>;
 }
 
-function Silhouette() {
-  return <div className="silhouette" aria-hidden="true">
-    <div className="sil-head"/><div className="sil-neck"/><div className="sil-torso"/>
-    <div className="sil-arm left"/><div className="sil-arm right"/><div className="sil-leg left"/><div className="sil-leg right"/>
-  </div>;
-}
-class SceneBoundary extends Component<{children: ReactNode; onError: () => void}, {failed: boolean}> {
-  state = {failed: false};
-  static getDerivedStateFromError() {return {failed: true};}
-  componentDidCatch() {this.props.onError();}
-  render() {return this.state.failed ? <Silhouette/> : this.props.children;}
-}
-function Scene({boot, sides, activeMetric, openMetric, enabled, mobile, changeEnabled}: {boot: Bootstrap;
-  sides: Record<string,string>; activeMetric: string; openMetric: (metric: string) => void; enabled: boolean; mobile: boolean;
-  changeEnabled: (value: boolean) => void}) {
-  const [angle, setAngle] = useState(-.11), [tilt, setTilt] = useState(0), [zoom, setZoom] = useState(1);
-  const [fallback, setFallback] = useState(false);
-  const runner = useRef<{x: number;y: number;angle: number;tilt: number} | null>(null);
-  const rotate = enabled && !fallback;
-  const scale = (amount: number) => setZoom(v => Math.min(1.45,Math.max(.72,v + amount)));
+function SidedMetric(props: Parameters<typeof MetricPanel>[0]) {
+  const [visited, setVisited] = useState<string[]>([props.side]);
   useEffect(() => {
-    if (enabled) {
-      try {
-        const test = document.createElement("canvas").getContext("webgl2");
-        if (!test) setFallback(true);
-        else test.getExtension("WEBGL_lose_context")?.loseContext();
-      } catch {setFallback(true);}
-    }
-  }, [enabled]);
-  function start(e: PointerEvent<HTMLDivElement>) {
-    if (!rotate || e.button !== 0) return;
-    runner.current = {x: e.clientX,y:e.clientY,angle,tilt}; e.currentTarget.setPointerCapture(e.pointerId);
-  }
-  function move(e: PointerEvent<HTMLDivElement>) {
-    if (!runner.current) return;
-    const r = runner.current;
-    setAngle(r.angle + (e.clientX-r.x)*.012);
-    setTilt(Math.min(.35,Math.max(-.35,r.tilt + (e.clientY-r.y)*.008)));
-  }
-  return <section className="scene" aria-label="通用人体示意与身体指标">
-    <div className="scene-head"><span><ScanLine size={16}/>人体示意</span>
-      <span className="scene-mode"><i/>{rotate ? "三维视图" : "静态视图"}</span></div>
-    <div className="scene-center">
-      <div className="scene-axis vertical"/><div className="scene-axis horizontal"/><div className="arc outer"/><div className="arc inner"/>
-      <div className="pedestal"/>
-      <div className={`human-stage ${rotate ? "rotatable" : ""}`} onPointerDown={start} onPointerMove={move}
-        onPointerUp={() => {runner.current=null;}} onPointerCancel={() => {runner.current=null;}}
-        onDoubleClick={() => {setAngle(0);setTilt(0);setZoom(1);}}>
-        {rotate ? <SceneBoundary onError={() => setFallback(true)}><Suspense fallback={<Silhouette/>}>
-          <Human angle={angle} tilt={tilt} zoom={zoom} onFallback={() => setFallback(true)}/></Suspense></SceneBoundary> : <Silhouette/>}
-      </div>
-      <svg className="leader-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        {Object.entries(pointerLabels).map(([key, [x,y,dx,dy]]) =>
-          <g key={key} className={activeMetric === key ? "leader-active" : undefined}>
-            <polyline points={`${x},${y} ${x < 50 ? x+12 : x-12},${y} ${dx},${dy}`}/>
-            <circle cx={dx} cy={dy} r=".38"/></g>)}
-      </svg>
-      <div className="scene-labels">{Object.entries(pointerLabels).map(([key,[x,y]]) => {
-        const side = sides[key] ?? "unspecified", row = boot.metrics[key]?.[side];
-        return <button key={key} className={`metric-point ${x > 50 ? "point-right" : "point-left"} ${activeMetric === key ? "point-active" : ""}`}
-          style={{"--point-x": x+"%","--point-y":y+"%"} as React.CSSProperties} onClick={() => openMetric(key)}>
-          <span>{metricNames[key]}{["arm","leg"].includes(key) && <small> · {sideNames[side]}</small>}</span>
-          <strong>{row ? <>{row.value} <small>{metricUnits[key]}</small></> : "未记录"}</strong>
-          {row && <em>{row.local_date}{key === "bmi" ? " · 计算值" : key === "body_fat" ? " · " + row.source : ""}</em>}
-        </button>;
-      })}</div>
-    </div>
-    <div className="scene-footer"><span><CircleHelp size={14}/>{rotate ? "拖动旋转 · 双击复位" : fallback ? "三维不可用 · 可访问全部指标" : "通用人体示意"}</span>
-      {rotate ? <div className="scene-controls">
-        <button aria-label="缩小人体" title="缩小" onClick={() => scale(-.13)}><Minus size={15}/></button>
-        <button aria-label="放大人体" title="放大" onClick={() => scale(.13)}><Plus size={15}/></button>
-        <button aria-label="恢复正面视角" title="恢复正面" onClick={() => {setAngle(0);setTilt(0);setZoom(1);}}><RotateCcw size={15}/></button>
-        <button aria-label="旋转人体" title="旋转人体" onClick={() => setAngle(a => a + Math.PI/6)}><Crosshair size={15}/></button>
-      </div> : mobile && !fallback ? <button className="subtle compact" onClick={() => changeEnabled(true)}>开启三维</button> : null}
-    </div>
-  </section>;
+    setVisited(old => old.includes(props.side) ? old : [...old, props.side]);
+  }, [props.side]);
+  return (visited.includes(props.side) ? visited : [...visited, props.side]).map(side =>
+    <div key={side} hidden={side !== props.side}>
+      <MetricPanel {...props} side={side} editRequest={!props.editRequest || (props.editRequest.row.side ?? "unspecified") === side ?
+        props.editRequest : undefined}/>
+    </div>);
 }
 
 createRoot(document.getElementById("root")!).render(<App/>);

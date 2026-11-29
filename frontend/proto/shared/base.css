@@ -1,0 +1,34 @@
+/* 原型共享结构样式：各版本只负责主题 */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body { font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; }
+#c { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; cursor: grab; }
+#c:active { cursor: grabbing; }
+#lines { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 3; }
+#labels { position: fixed; inset: 0; pointer-events: none; z-index: 4; }
+.tag { position: absolute; left: 0; top: 0; pointer-events: auto; text-align: left; transition: opacity .2s; will-change: transform; }
+.ln { fill: none; }
+.overlay { position: fixed; inset: 0; pointer-events: none; z-index: 2; }
+.hud { position: fixed; z-index: 5; }
+#detail { position: fixed; z-index: 7; overflow: auto; scrollbar-width: none; transition: transform .45s cubic-bezier(.2,.8,.2,1), opacity .3s; opacity: 0; pointer-events: none; }
+body.has-detail #detail { opacity: 1; pointer-events: auto; transform: none !important; }
+#chat { position: fixed; z-index: 8; display: flex; flex-direction: column; transition: transform .35s cubic-bezier(.2,.8,.2,1), opacity .25s; opacity: 0; pointer-events: none; }
+body.chat-open #chat { opacity: 1; pointer-events: auto; transform: none !important; }
+body.chat-open #labels, body.chat-open #lines { opacity: .12; pointer-events: none; transition: opacity .2s; }
+.ch-body { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 12px; scrollbar-width: none; }
+.ch-msg.user { align-self: flex-end; max-width: 80%; }
+.ch-head, .dt-head { display: flex; justify-content: space-between; align-items: center; }
+.ch-compose { display: flex; gap: 8px; }
+.ch-compose input { flex: 1; min-width: 0; }
+.dt-chart { width: 100%; height: 170px; display: block; }
+.dt-stats { display: grid; grid-template-columns: repeat(4, 1fr); }
+.dt-list { list-style: none; margin: 0; padding: 0; }
+.dt-list li { display: grid; grid-template-columns: 52px 1fr auto auto; align-items: center; gap: 10px; }
+.dt-actions { display: flex; gap: 8px; }
+.dt-actions button { flex: 1; }
+.proto-badge { position: fixed; z-index: 20; left: 50%; top: 10px; transform: translateX(-50%); font-size: 11px; padding: 3px 10px; border-radius: 99px;
+  background: #ffffff14; color: #ffffffa0; backdrop-filter: blur(6px); pointer-events: none; letter-spacing: .04em; }
+@media (max-width: 1000px) { .hide-narrow { display: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

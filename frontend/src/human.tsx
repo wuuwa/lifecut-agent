@@ -1,107 +1,225 @@
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CatmullRomCurve3, Group, LatheGeometry, MathUtils, MeshStandardMaterial, Quaternion, Vector2, Vector3 } from "three";
+import { Canvas, useFrame, useLoader, useThree } from "@react-three/fiber";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
+import {
+  BufferAttribute, Color, Group, MathUtils, Matrix3, Mesh, Raycaster, ShaderMaterial, Vector2, Vector3,
+} from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { bodyAnchors, type BodyMetric, metricAtSurface } from "./body-map";
+import type { BodyView } from "./stage";
 
-type Segment = [number[], number[], number, number];
-const VEINS: Segment[] = [
-  [[-0.46, 1.75, 0], [-0.62, 1.18, 0], .14, .106],
-  [[-0.62, 1.18, 0], [-0.71, .68, .03], .105, .059],
-  [[.46, 1.75, 0], [.62, 1.18, 0], .14, .106],
-  [[.62, 1.18, 0], [.71, .68, .03], .105, .059],
-  [[-.22, .91, 0], [-.25, .21, .025], .203, .127],
-  [[.22, .91, 0], [.25, .21, .025], .203, .127],
-  [[-.25, .21, .025], [-.29, -.47, 0], .139, .075],
-  [[.25, .21, .025], [.29, -.47, 0], .139, .075],
-];
+const keys = Object.keys(bodyAnchors) as BodyMetric[];
+const asset = import.meta.env.BASE_URL + "models/makehuman-d2.glb";
 
-function Limb({segment, material}: {segment: Segment; material: MeshStandardMaterial}) {
-  const [start, end, wide, narrow] = segment;
-  const a = new Vector3(...start), b = new Vector3(...end);
-  const midpoint = a.clone().add(b).multiplyScalar(0.5);
-  const q = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), a.clone().sub(b).normalize());
-  return <group position={midpoint} quaternion={q}>
-    <mesh material={material}><cylinderGeometry args={[wide, narrow, a.distanceTo(b), 32]}/></mesh>
-  </group>;
-}
-function Body({angle, zoom, tilt}: {angle: number; zoom: number; tilt: number}) {
-  const body = useRef<Group>(null);
-  const {camera, invalidate} = useThree();
-  const [reducedMotion, setReducedMotion] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches);
+const vertexShader = `
+  attribute float aArea;
+  uniform float uSelected;
+  varying vec3 surface;
+  varying vec3 surfaceNormal;
+  varying vec3 viewDirection;
+  varying float highlight;
+  void main() {
+    vec4 view = modelViewMatrix * vec4(position, 1.);
+    surface = position;
+    surfaceNormal = normalize(normalMatrix * normal);
+    viewDirection = normalize(-view.xyz);
+    highlight = uSelected < -.5 ? 0. : 1. - smoothstep(.2, .6, abs(aArea - uSelected));
+    gl_Position = projectionMatrix * view;
+  }
+`;
+
+const fragmentShader = `
+  varying vec3 surface;
+  varying vec3 surfaceNormal;
+  varying vec3 viewDirection;
+  varying float highlight;
+  vec3 thermal(float t) {
+    t = clamp(t, 0., 1.);
+    vec3 indigo = vec3(.09, .045, .25);
+    vec3 plum = vec3(.40, .055, .39);
+    vec3 ember = vec3(.83, .14, .18);
+    vec3 orange = vec3(.97, .49, .10);
+    vec3 gold = vec3(1., .86, .48);
+    if (t < .25) return mix(indigo, plum, t / .25);
+    if (t < .52) return mix(plum, ember, (t - .25) / .27);
+    if (t < .78) return mix(ember, orange, (t - .52) / .26);
+    return mix(orange, gold, (t - .78) / .22);
+  }
+  void main() {
+    float f = max(dot(normalize(surfaceNormal), normalize(viewDirection)), 0.);
+    float core = exp(-pow(surface.x * 2.2, 2.) - pow((surface.y - .56) * 1.25, 2.));
+    float head = exp(-pow(surface.x * 3.8, 2.) - pow((surface.y - 1.38) * 2.8, 2.));
+    float legs = exp(-pow(surface.x * 2.4, 2.) - pow((surface.y + .5) * 1.4, 2.));
+    float heat = .10 + core * .72 + head * .39 + legs * .23;
+    float light = .48 + .52 * max(dot(normalize(surfaceNormal), normalize(vec3(.35, .6, .75))), 0.);
+    vec3 warm = thermal(heat) * light;
+    warm += vec3(.90, .33, .13) * pow(1. - f, 2.8) * .52;
+    warm += vec3(.95, .74, .38) * smoothstep(.95, .995, abs(sin(heat * 28.))) * .12;
+    warm = mix(warm, vec3(1., .83, .50) * (.65 + .35 * light), highlight * .73);
+    gl_FragColor = vec4(warm, 1.);
+  }
+`;
+
+type Props = {
+  view: RefObject<BodyView>;
+  requestDraw: RefObject<(() => void) | null>;
+  autoRotate: boolean;
+  selected?: string;
+  reducedMotion: boolean;
+  overlay: RefObject<HTMLDivElement | null>;
+  onPick: (metric: BodyMetric) => void;
+  onBlank: () => void;
+  onReady: () => void;
+  onFallback: () => void;
+};
+
+function MeshBody({view, requestDraw, autoRotate, selected, reducedMotion, overlay, onPick, onBlank, onReady}: Props) {
+  const {scene} = useLoader(GLTFLoader, asset);
+  const gltfMesh = useMemo(() => {
+    let result: Mesh | undefined;
+    scene.traverse(node => { if (node instanceof Mesh) result = node; });
+    if (!result) throw new Error("人体资源缺少网格");
+    return result;
+  }, [scene]);
+  const geometry = useMemo(() => {
+    const copy = gltfMesh.geometry.clone();
+    const vertices = copy.getAttribute("position");
+    const areas = new Float32Array(vertices.count);
+    for (let i = 0; i < vertices.count; i++) areas[i] = keys.indexOf(metricAtSurface(vertices.getX(i), vertices.getY(i)));
+    copy.setAttribute("aArea", new BufferAttribute(areas, 1));
+    return copy;
+  }, [gltfMesh]);
+  const material = useMemo(() => new ShaderMaterial({
+    uniforms: {uSelected: {value: -1}}, vertexShader, fragmentShader, toneMapped: false,
+  }), []);
+  const group = useRef<Group>(null);
+  const mesh = useRef<Mesh>(null);
+  const {camera, gl, size, invalidate} = useThree();
+  const actions = useRef({onPick, onBlank});
+  useEffect(() => { actions.current = {onPick, onBlank}; }, [onPick, onBlank]);
   useEffect(() => {
-    const media = matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReducedMotion(media.matches);
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
-  useEffect(() => { invalidate(); }, [angle, zoom, tilt, invalidate]);
-  useFrame(() => {
-    if (!body.current) return;
-    const step = reducedMotion ? 1 : .22;
-    body.current.rotation.y = MathUtils.lerp(body.current.rotation.y, angle, step);
-    body.current.rotation.x = MathUtils.lerp(body.current.rotation.x, tilt, step);
-    if ("zoom" in camera) {
-      camera.zoom = MathUtils.lerp(camera.zoom, zoom, step);
-      camera.updateProjectionMatrix();
+    const canvas = gl.domElement;
+    const ray = new Raycaster(), ndc = new Vector2();
+    let start: {x: number; y: number} | undefined;
+    function press(event: PointerEvent) {
+      start = {x: event.clientX, y: event.clientY};
     }
-    if (Math.abs(body.current.rotation.y - angle) + Math.abs(body.current.rotation.x - tilt) +
-        ("zoom" in camera ? Math.abs(camera.zoom - zoom) : 0) > .002) invalidate();
+    function pick(event: MouseEvent) {
+      if (event.button !== 0 || !mesh.current ||
+          start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) return;
+      const bounds = canvas.getBoundingClientRect();
+      camera.updateMatrixWorld();
+      mesh.current.updateWorldMatrix(true, false);
+      // The source mesh has mirrored edges at x=0. Sample the adjacent pixel if a ray lands exactly on a seam.
+      for (const dx of [0, -1.5, 1.5]) {
+        ndc.set((event.clientX - bounds.left + dx) / bounds.width * 2 - 1,
+                1 - (event.clientY - bounds.top) / bounds.height * 2);
+        ray.setFromCamera(ndc, camera);
+        const hit = ray.intersectObject(mesh.current, false)[0];
+        if (hit) {
+          const local = mesh.current.worldToLocal(hit.point);
+          actions.current.onPick(metricAtSurface(local.x, local.y));
+          return;
+        }
+      }
+      actions.current.onBlank();
+    }
+    canvas.addEventListener("pointerdown", press);
+    canvas.addEventListener("click", pick);
+    return () => {
+      canvas.removeEventListener("pointerdown", press);
+      canvas.removeEventListener("click", pick);
+    };
+  }, [camera, gl]);
+  const scratch = useMemo(() => ({
+    point: new Vector3(), normal: new Vector3(), view: new Vector3(), projected: new Vector3(), matrix: new Matrix3(),
+  }), []);
+  const guide = useRef<{line: SVGGElement; label: HTMLElement; path: SVGPathElement; dot: SVGCircleElement;
+    x: number; y: number; visible: boolean}[]>([]);
+  useEffect(() => {
+    requestDraw.current = invalidate;
+    return () => { requestDraw.current = null; };
+  }, [requestDraw, invalidate]);
+  useEffect(() => {
+    invalidate();
+  }, [autoRotate, selected, size, reducedMotion, invalidate]);
+  useEffect(() => {
+    guide.current = keys.map(key => ({
+      line: overlay.current!.querySelector<SVGGElement>(`[data-line="${key}"]`)!,
+      label: overlay.current!.querySelector<HTMLElement>(`[data-anchor="${key}"]`)!,
+      path: overlay.current!.querySelector<SVGPathElement>(`[data-line="${key}"] path`)!,
+      dot: overlay.current!.querySelector<SVGCircleElement>(`[data-line="${key}"] circle`)!,
+      x: 0, y: 0, visible: false,
+    }));
+    function measure() {
+      for (const entry of guide.current) {
+        entry.x = entry.label.offsetLeft;
+        entry.y = entry.label.offsetTop;
+        entry.visible = entry.label.offsetWidth > 0;
+      }
+      invalidate();
+    }
+    const observer = new ResizeObserver(measure);
+    if (overlay.current) observer.observe(overlay.current);
+    measure();
+    onReady();
+    return () => observer.disconnect();
+  }, [overlay, invalidate, onReady]);
+  useEffect(() => () => {geometry.dispose(); material.dispose();}, [geometry, material]);
+
+  useFrame((_, delta) => {
+    const body = group.current;
+    if (!body) return;
+    const pose = view.current;
+    const rotating = autoRotate && !pose.interacting;
+    if (rotating) pose.yaw += Math.min(delta, .05) * (2 * Math.PI / 36);
+    const step = reducedMotion ? 1 : .28;
+    body.rotation.y = MathUtils.lerp(body.rotation.y, pose.yaw, step);
+    body.rotation.x = MathUtils.lerp(body.rotation.x, pose.tilt, step);
+    const scale = MathUtils.lerp(body.scale.x, pose.zoom, step);
+    body.scale.setScalar(scale);
+    body.updateMatrixWorld(true);
+    material.uniforms.uSelected.value = keys.indexOf(selected as BodyMetric);
+    const {point, normal, view: towardCamera, projected, matrix} = scratch;
+    matrix.getNormalMatrix(body.matrixWorld);
+    guide.current.forEach(({line, label, path, dot, x: sx, y: sy, visible}, index) => {
+      const anchor = bodyAnchors[keys[index]];
+      point.set(anchor.point[0], anchor.point[1], anchor.point[2]).applyMatrix4(body.matrixWorld);
+      normal.set(anchor.normal[0], anchor.normal[1], anchor.normal[2]).applyMatrix3(matrix).normalize();
+      towardCamera.copy(camera.position).sub(point).normalize();
+      projected.copy(point).project(camera);
+      const visibility = MathUtils.smoothstep(normal.dot(towardCamera), -.15, .45);
+      const x = (projected.x + 1) * size.width / 2, y = (1 - projected.y) * size.height / 2;
+      const elbow = sx + (x - sx) * .53;
+      line.style.opacity = visible && projected.z < 1 ? String(visibility) : "0";
+      label.style.setProperty("--facing", String(.58 + .42 * visibility));
+      path.setAttribute("d", `M${sx},${sy} H${elbow} L${x},${y}`);
+      dot.setAttribute("cx", String(x));
+      dot.setAttribute("cy", String(y));
+    });
+    if (rotating || Math.abs(body.rotation.y - pose.yaw) + Math.abs(body.rotation.x - pose.tilt) + Math.abs(scale - pose.zoom) > .001)
+      invalidate();
   });
-  const material = useMemo(() => new MeshStandardMaterial({color: "#829c96", roughness: .56, metalness: .28}), []);
-  const core = useMemo(() => {
-    const points = [[0,.68],[.2,.70],[.36,.81],[.39,.99],[.308,1.18],[.32,1.34],[.44,1.56],[.475,1.7],
-      [.435,1.8],[.33,1.85],[.19,1.89],[.135,1.97],[.13,2.08],[0,2.1]];
-    const curve = new CatmullRomCurve3(points.map(([x,y]) => new Vector3(x,y,0)));
-    return new LatheGeometry(curve.getPoints(100).map(p => new Vector2(Math.max(0,p.x), p.y)), 70);
-  }, []);
-  useEffect(() => () => { material.dispose(); core.dispose(); }, [core, material]);
-  return <group ref={body} position={[0, -.84, 0]}>
-    <mesh geometry={core} scale={[1,1,.62]} material={material}/>
-    <mesh position={[0,2.186,.012]} scale={[.183,.231,.172]} material={material}><sphereGeometry args={[1,40,32]}/></mesh>
-    <mesh position={[0,2.122,.124]} scale={[.132,.13,.096]} material={material}><sphereGeometry args={[1,28,24]}/></mesh>
-    <mesh position={[0,2.17,.172]} scale={[.033,.055,.036]} material={material}><sphereGeometry args={[1,20,16]}/></mesh>
-    {[-1, 1].map(d => <group key={d}>
-      <mesh position={[d*.176,2.186,0]} scale={[.026,.056,.038]} material={material}><sphereGeometry args={[1,18,14]}/></mesh>
-      <mesh position={[d*.44,1.723,0]} scale={[.155,.176,.148]} material={material}><sphereGeometry args={[1,32,27]}/></mesh>
-      <mesh position={[d*.62,1.18,0]} scale={[.108,.105,.104]} material={material}><sphereGeometry args={[1,28,22]}/></mesh>
-      <mesh position={[d*.71,.59,.035]} rotation={[0,0,d*.17]} scale={[.067,.126,.046]} material={material}><sphereGeometry args={[1,28,22]}/></mesh>
-      <mesh position={[d*.25,.21,.025]} scale={[.13,.146,.128]} material={material}><sphereGeometry args={[1,30,24]}/></mesh>
-      <mesh position={[d*.29,-.49,.071]} rotation={[0,d*.115,0]} scale={[.091,.085,.184]} material={material}><sphereGeometry args={[1,30,24]}/></mesh>
-    </group>)}
-    {VEINS.map((segment, index) => <Limb segment={segment} material={material} key={index}/>)}
+
+  return <group ref={group}>
+    <mesh ref={mesh} geometry={geometry} material={material}/>
   </group>;
 }
 
-export default function Human({angle, tilt, zoom, onFallback}: {angle: number; tilt: number; zoom: number; onFallback: () => void}) {
-  return <Canvas orthographic camera={{position: [0,.2,6], zoom: 1, near: .1, far: 20}}
-    style={{width: "100%", height: "100%"}} frameloop="demand" dpr={[1,1.5]}
-    resize={{scroll: false}} fallback={<div className="fallback-message">三维资源暂不可用</div>}
-    onCreated={({gl, camera, size}) => {
-      const view = 3.64;
-      const aspect = size.width / size.height;
-      if ("left" in camera) {
-        camera.left = -view * aspect / 2; camera.right = view * aspect / 2;
-        camera.top = view / 2; camera.bottom = -view / 2; camera.updateProjectionMatrix();
-      }
-      gl.domElement.addEventListener("webglcontextlost", onFallback, {once: true});
-    }}>
-    <Projection />
-    <ambientLight intensity={1.1}/>
-    <directionalLight color="#d4fff0" position={[-3,3,4]} intensity={3.1}/>
-    <directionalLight color="#83c3b0" position={[2,1,-3]} intensity={3.6}/>
-    <directionalLight color="#e5dbbf" position={[4,-2,2]} intensity={0.8}/>
-    <Body angle={angle} tilt={tilt} zoom={zoom}/>
+export default function Human(props: Props) {
+  return <Canvas camera={{position: [0, 0, 8.35], fov: 32, near: .1, far: 40}}
+    dpr={[1, 1.5]} frameloop="demand" resize={{scroll: false}}
+    onCreated={({gl}) => gl.setClearColor(new Color(0), 0)}>
+    <ContextRecovery onFallback={props.onFallback}/>
+    <MeshBody {...props}/>
   </Canvas>;
 }
 
-function Projection() {
-  const {camera, size} = useThree();
+function ContextRecovery({onFallback}: Pick<Props, "onFallback">) {
+  const {gl} = useThree();
   useEffect(() => {
-    if ("left" in camera) {
-      const aspect = size.width / size.height;
-      camera.left = -1.82 * aspect; camera.right = 1.82 * aspect;
-      camera.top = 1.82; camera.bottom = -1.82;
-      camera.updateProjectionMatrix();
-    }
-  }, [camera, size]);
+    const canvas = gl.domElement;
+    canvas.addEventListener("webglcontextlost", onFallback);
+    return () => canvas.removeEventListener("webglcontextlost", onFallback);
+  }, [gl, onFallback]);
   return null;
 }
