@@ -16,7 +16,7 @@ INTERNAL = {"meal_item.set_estimate", "meal_item.estimate_failed", "review.save"
 CONFIRMATION = {"draft.adopt", "memory.confirm", "record.delete", "meal.delete", "operation.undo", "memory.delete"}
 REVERSIBLE = {"measurement.create", "measurement.update", "meal_item.create", "meal_item.update",
               "record.delete", "profile.patch", "memory.propose", "memory.confirm", "memory.patch",
-              "memory.delete", "workout_session.create", "workout_log.upsert", "meal.status.set", "meal.delete"}
+              "memory.delete", "workout_session.create", "workout_log.upsert", "meal.status.set", "meal.delete", "meal.move"}
 
 
 class Business:
@@ -134,18 +134,36 @@ class Business:
             raise Problem("AMBIGUOUS_TARGET", "该餐已有食物，请先处理对应记录")
         self.change(row, {**row.data, "status": payload.status})
 
-    def meal_delete(self, cmd, payload):
-        meal = self.target("meal", cmd)
-        rows = [row for row in select_resources(self.db, self.owner, "meal_item", meal.local_date,
+    def meal_items(self, meal):
+        return [row for row in select_resources(self.db, self.owner, "meal_item", meal.local_date,
                                                 meal.local_date + timedelta(days=1))
                 if row.data["meal_id"] == meal.id]
+
+    def confirmed_meal_items(self, meal, items):
+        rows = self.meal_items(meal)
         current = {row.id: row.version for row in rows}
-        confirmed = {str(item.id): item.version for item in payload.items}
-        if current != confirmed or len(confirmed) != len(payload.items):
+        confirmed = {str(item.id): item.version for item in items}
+        if current != confirmed or len(confirmed) != len(items):
             raise Problem("VERSION_CONFLICT", "餐次项目已有变化，请核对当前项目后确认", 409,
                           {"current": [snapshot(row) for row in rows]})
-        for row in rows:
+        return rows
+
+    def meal_delete(self, cmd, payload):
+        meal = self.target("meal", cmd)
+        for row in self.confirmed_meal_items(meal, payload.items):
             self.change(row, deleted=True)
+
+    def meal_move(self, cmd, payload):
+        meal = self.target("meal", cmd)
+        day = self.date(payload.local_date)
+        if day == meal.local_date:
+            raise Problem("VALIDATION_ERROR", "请选择不同的目标日期")
+        rows = self.confirmed_meal_items(meal, payload.items)
+        destination = self.meal_group(day, meal.data["meal_type"])
+        for row in rows:
+            self.change(row, {**row.data, "meal_id": destination.id}, day=day)
+        self.result = {"from_date": meal.local_date.isoformat(), "to_date": day.isoformat(),
+                       "meal_type": meal.data["meal_type"]}
 
     def food_data(self, data, *, nutrition_changed=False, portion_changed=False):
         if nutrition_changed:
@@ -199,9 +217,11 @@ class Business:
         day = self.date(date.fromisoformat(date_value)) if date_value else row.local_date
         data = {**row.data, **changes}
         data["meal_id"] = self.meal_group(day, data["meal_type"]).id
-        self.change(row, self.food_data(data, nutrition_changed="nutrition" in changes,
-                                       portion_changed=any(k in changes and changes[k] != row.data.get(k)
-                                                           for k in ("food", "quantity", "unit", "grams"))), day=day)
+        portion_changed = any(k in changes and changes[k] != row.data.get(k)
+                              for k in ("food", "quantity", "unit", "grams"))
+        if "nutrition" in changes or portion_changed:
+            data = self.food_data(data, nutrition_changed="nutrition" in changes, portion_changed=portion_changed)
+        self.change(row, data, day=day)
 
     def estimate_target(self, cmd, payload):
         row = self.target("meal_item", cmd, check=False)

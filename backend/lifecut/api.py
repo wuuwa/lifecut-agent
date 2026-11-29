@@ -201,13 +201,15 @@ def messages(request: Request, cursor: str | None = None, limit: int = Query(50,
         items = [message_payload(r) for r in reversed(rows[:limit])]
         keys = {r["id"] for item in items for card in item["cards"]
                 for r in card.get("result", {}).get("items", [])}
-        versions = {r.id: (r.version, bool(r.deleted_at)) for r in db.scalars(
-                    select(Resource).where(Resource.owner_id == account.id, Resource.id.in_(keys)))} if keys else {}
+        current = {
+            r.id: {"current_version": r.version, "current_deleted": bool(r.deleted_at),
+                   "current_local_date": r.local_date.isoformat() if r.local_date else None}
+            for r in db.scalars(select(Resource).where(Resource.owner_id == account.id, Resource.id.in_(keys)))
+        } if keys else {}
         for item in items:
             item["cards"] = [
                 {**card, "result": {**card["result"], "items": [
-                    {**record, "current_version": versions.get(record["id"], (None, True))[0],
-                     "current_deleted": versions.get(record["id"], (None, True))[1]}
+                    {**record, **current.get(record["id"], {"current_version": None, "current_deleted": True})}
                     for record in card["result"]["items"]]}} if card["type"] == "action" else card
                 for card in item["cards"]]
         return {"items": items, "next_cursor": cursor_encode(rows[limit - 1].seq) if len(rows) > limit else None}

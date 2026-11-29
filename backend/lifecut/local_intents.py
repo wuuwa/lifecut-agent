@@ -24,6 +24,30 @@ def date_phrase(text, today):
         ("大前天", -3), ("前天", -2), ("昨天", -1), ("明天", 1), ("后天", 2)) if phrase in text), 0))
 
 
+DATE_WORD = r"\d{4}-\d{2}-\d{2}|(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]|大前天|前天|昨天|今天|明天|后天"
+DATE_MOVE = re.compile(
+    rf"(?P<source>[^。！？?!；;\n]*?)(?:移到|移至|挪到|挪至|转到|移记到|换到|放到|改到|改成|改为|更正为|应该是|实际是|应为|[，,]是)"
+    rf"\s*(?P<destination>{DATE_WORD})(?:的)?\s*(?P<meal>{'|'.join(MEAL_NAMES)})?[。！! ]*$")
+EXPLICIT_MEAL = re.compile(
+    rf"(?:请|请帮我|帮我)?\s*(?:把|将)?\s*(?P<date>{DATE_WORD})(?:的|记的)?\s*"
+    rf"(?P<meal>{'|'.join(MEAL_NAMES)})(?:的?记录)?"
+    r"(?:的?日期(?:记错了|错了)?|记错日期了|记错了|记到错的日期了)?[，, ]*$")
+
+
+def named_date(value, today):
+    if chinese := re.fullmatch(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]", value):
+        try:
+            return date(int(chinese[1] or today.year), int(chinese[2]), int(chinese[3]))
+        except ValueError:
+            return None
+    return date_phrase(value, today)
+
+
+def meal_date_move(text):
+    if re.search(r"如果|怎么|如何|可不可以|能不能|想|能否|是否|[？?]", text):
+        return None
+    return DATE_MOVE.fullmatch(text.strip())
+
 def number(value):
     return CN_NUM[value] if value in CN_NUM else float(value)
 

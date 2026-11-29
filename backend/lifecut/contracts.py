@@ -149,8 +149,12 @@ class MealItemReference(Schema):
     version: Version
 
 
-class MealDelete(Schema):
+class MealItems(Schema):
     items: list[MealItemReference] = Field(min_length=1, max_length=100)
+
+
+class MealMove(MealItems):
+    local_date: date
 
 
 class DeleteResource(Schema):
@@ -264,7 +268,8 @@ PAYLOADS = {
     "meal_item.set_estimate": Estimate,
     "meal_item.estimate_failed": EstimateFailure,
     "meal.status.set": MealStatus,
-    "meal.delete": MealDelete,
+    "meal.delete": MealItems,
+    "meal.move": MealMove,
     "record.delete": DeleteResource,
     "operation.undo": Undo,
     "draft.create": DraftCreate,

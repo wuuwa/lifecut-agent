@@ -146,7 +146,9 @@ function Chart({points, selected, onSelect}: {points: Row[]; selected?: string; 
   </svg>;
 }
 
-function FoodForm({row, day, actions, onDone}: {row?: Row; day: string; actions: PanelActions; onDone: (result?: Result) => void}) {
+function FoodForm({row, day, today, actions, onDone}: {
+  row?: Row; day: string; today: string; actions: PanelActions; onDone: (result?: Result) => void;
+}) {
   const [manual, setManual] = useState(row?.nutrition_source === "user_provided");
   return <Form label={row ? "保存修改" : "保存食物"} onSubmit={async form => {
     const optional = (name: string) => String(form.get(name) ?? "").trim() || null;
@@ -155,15 +157,23 @@ function FoodForm({row, day, actions, onDone}: {row?: Row; day: string; actions:
       food: optional("food"), quantity: numeric("quantity"), unit: optional("unit"),
       grams: numeric("grams"), meal_type: optional("meal"), local_date: optional("date"), note: optional("note"),
     };
-    if (manual) changes.nutrition = Object.fromEntries(Object.keys(nutrLabels).map(k => [k, numeric(k)]));
-    else if (row?.nutrition_source === "user_provided") changes.nutrition = null;
+    if (manual) {
+      const nutrition = Object.fromEntries(Object.keys(nutrLabels).map(k => [k, numeric(k)]));
+      if (row?.nutrition_source !== "user_provided" ||
+          Object.keys(nutrition).some(key => nutrition[key] !== (row.nutrition?.[key] ?? null))) {
+        changes.nutrition = nutrition;
+      }
+    } else if (row?.nutrition_source === "user_provided") changes.nutrition = null;
     const result = await (row ? command("meal_item.update", {changes}, row) : command("meal_item.create", changes));
-    actions.refresh(); actions.notice("食物已保存"); onDone(result);
+    const savedDate = result.result.items[0]?.local_date;
+    actions.refresh();
+    actions.notice(row && savedDate && savedDate !== row.local_date ? "食物已移至 " + savedDate : "食物已保存");
+    onDone(result);
   }}>
     <div className="form-grid">
       <label>食物<input required maxLength={100} name="food" defaultValue={row?.food ?? ""} placeholder="例如 鸡蛋"/></label>
       <label>餐次<select name="meal" defaultValue={row?.meal_type ?? "unclassified"}>{Object.entries(mealNames).map(([k,v]) => <option value={k} key={k}>{v}</option>)}</select></label>
-      <label>日期<input required type="date" name="date" max={day} defaultValue={row?.local_date ?? day}/></label>
+      <label>日期<input required type="date" name="date" max={today} defaultValue={row?.local_date ?? day}/></label>
       <label>数量<input type="number" min="0.01" step="any" name="quantity" defaultValue={row?.quantity ?? ""}/></label>
       <label>份量单位<input name="unit" placeholder="份、碗、个" defaultValue={row?.unit ?? ""}/></label>
       <label>克重（可选）<input type="number" min="0.01" step="any" name="grams" defaultValue={row?.grams ?? ""}/></label>
@@ -182,13 +192,14 @@ export function Intake({boot, epoch, actions}: {boot: Bootstrap; epoch: number; 
   const [result, setResult] = useState<Result>();
   const [deleteId, setDeleteId] = useState("");
   const [mealDelete, setMealDelete] = useState("");
+  const [mealMove, setMealMove] = useState("");
   const {data, error} = useQuery<{days: any[]}>(`/meals?local_date=${day}`, epoch);
   const item = data?.days[0];
   return <div className="details">
     <div className="section-heading"><label>日期<input type="date" value={day} max={boot.local_date} onChange={e => {if (e.target.value) setDay(e.target.value);}}/></label>
       <button className="primary" onClick={() => setEdit("new")}><Plus size={16}/>记录食物</button></div>
     <ErrorLine error={error}/>
-    {edit && <FoodForm key={edit === "new" ? edit : edit.id} day={day} row={edit === "new" ? undefined : edit} actions={actions}
+    {edit && <FoodForm key={edit === "new" ? edit : edit.id} day={day} today={boot.local_date} row={edit === "new" ? undefined : edit} actions={actions}
       onDone={r => {setEdit(null); if (r) setResult(r);}}/>}
     {result && <Undo result={result} actions={actions}/>}
     {item?.local_date === day && <>
@@ -204,12 +215,28 @@ export function Intake({boot, epoch, actions}: {boot: Bootstrap; epoch: number; 
           const r = await api<Result>("/commands", {command_type: "meal.status.set", expected_version: meal.version,
             payload: {local_date: day, meal_type: meal.meal_type, status: "unmarked"}}); setResult(r);
         }, "已解除未吃标记")}>解除未吃标记</button>}
-        {meal.id && meal.items.length > 0 && <button className="subtle compact" onClick={() => {
-          if (mealDelete !== meal.id) {setMealDelete(meal.id);return;}
-          void act(actions, async () => setResult(await command("meal.delete", {
-            items: (meal.items as Row[]).map(r => ({id:r.id,version:r.version})),
-          }, {id:meal.id,version:meal.version})), "所选餐次项目已删除", () => setMealDelete(""));
-        }}>{mealDelete === meal.id ? `确认删除 ${meal.items.length} 项` : "删除整餐"}</button>}</div>
+        {meal.id && meal.items.length > 0 && <div className="actions">
+          <button className="subtle compact" onClick={() => {setMealMove(meal.id); setMealDelete("");}}>移动整餐</button>
+          <button className="subtle compact" onClick={() => {
+            if (mealDelete !== meal.id) {setMealDelete(meal.id);setMealMove("");return;}
+            void act(actions, async () => setResult(await command("meal.delete", {
+              items: (meal.items as Row[]).map(r => ({id:r.id,version:r.version})),
+            }, {id:meal.id,version:meal.version})), "所选餐次项目已删除", () => setMealDelete(""));
+          }}>{mealDelete === meal.id ? `确认删除 ${meal.items.length} 项` : "删除整餐"}</button></div>}</div>
+        {mealMove === meal.id && <Form label="确认移动整餐" onSubmit={async form => {
+          const destination = String(form.get("destination"));
+          if (destination === day) throw new Error("请选择不同的目标日期");
+          const moved = await command("meal.move", {
+            local_date: destination, items: (meal.items as Row[]).map(r => ({id: r.id, version: r.version})),
+          }, meal);
+          setResult(moved);
+          actions.refresh();
+          actions.notice("整餐已移至 " + destination);
+        }} onSuccess={() => setMealMove("")}>
+          <p>将 {day} 的{mealNames[meal.meal_type]}（{meal.items.length} 项食物）移到新日期。</p>
+          <label>目标日期<input type="date" required name="destination" max={boot.local_date}/></label>
+          <button type="button" className="subtle" onClick={() => setMealMove("")}>取消</button>
+        </Form>}
         {mealDelete === meal.id && <p className="muted">{day} · {mealNames[meal.meal_type]} · {(meal.items as Row[]).map(r => r.food).join("、")}</p>}
         {meal.status === "skipped" && <p className="muted">已标记为未吃</p>}
         {(meal.items as Row[]).map(row => <div className="inset" key={row.id}>
@@ -509,7 +536,7 @@ export function Chat({boot, epoch, actions, composer, setComposer, sending, send
           </div>
         </div>
       </div>)}
-      {edit && <FoodForm row={edit} day={boot.local_date} actions={actions} onDone={r => {setEdit(undefined);setManualFeedback(r);}}/>}
+      {edit && <FoodForm row={edit} day={boot.local_date} today={boot.local_date} actions={actions} onDone={r => {setEdit(undefined);setManualFeedback(r);}}/>}
       {manualFeedback && <Undo result={manualFeedback} actions={actions}/>}
       {process && <RunTrace runId={process} epoch={epoch} actions={actions} close={() => setProcess(undefined)}/>}
       <div ref={end}/>
@@ -566,7 +593,9 @@ function ChatCard({card, actions, drafts, onProcess, onReply, onEdit}: {card: Ca
       <article className="inset chat-card" key={row.id}><div className="section-heading">
         <strong>{displayName(row)}</strong><span className="tag"><Check size={12}/>{row.deleted ? "已删除" :
           row.resource_type === "meal_item" && card.command_type === "meal_item.set_estimate" ? "估算已保存" : "已提交"} · v{row.version}</span></div>
-        {row.current_version !== row.version && <p className="muted">历史快照 · {row.current_deleted ? "记录已删除" : "当前版本 v" + row.current_version}</p>}
+        {row.current_version !== row.version && <p className="muted">历史快照 · {row.current_deleted ? "记录已删除" :
+          row.resource_type === "meal_item" && row.current_local_date && row.current_local_date !== row.local_date ?
+            "已移至 " + row.current_local_date : "当前版本 v" + row.current_version}</p>}
         <p className="muted">{row.resource_type === "memory" ? row.content : row.resource_type === "review" ?
           `${row.start} 至 ${offsetDay(row.end,-1)}` : <>{row.local_date && row.resource_type !== "meal_item" ? row.local_date + " · " : ""}<RecordValue row={row}/></>}</p>
         {row.nutrition && <Nutrition values={row.nutrition}/>}

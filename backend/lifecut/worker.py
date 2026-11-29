@@ -161,6 +161,37 @@ class Worker:
                 if cmd.payload.get("validity") != expected or changes.get("days_per_week") != limit:
                     raise Problem("VALIDATION_ERROR", "请把明确的训练天数保存为临时档案字段，按消息所在自然周生效",
                                   details={"changes": {"days_per_week": limit}, "validity": expected})
+        moving_meal = self.is_meal_date_correction(message.text, message.references)
+        if cmd.command_type == "meal_item.create" and (moving_meal or local_intents.meal_date_move(message.text)):
+            raise Problem("VALIDATION_ERROR", "更正饮食日期要移动原记录，不能在目标日期另建记录")
+        whole_meal = bool(re.search(r"整餐|整顿|[这那](?:餐|顿)", message.text))
+        if moving_meal and whole_meal and cmd.command_type == "meal_item.update":
+            raise Problem("VALIDATION_ERROR", "移动整餐请使用 meal_move，不能只改其中一个食物")
+        if cmd.command_type == "meal.move":
+            if not moving_meal:
+                raise Problem("VALIDATION_ERROR", "请先让用户明确要移动哪一餐及目标日期")
+            cited = [r for r in message.references if r["resource_type"] == "meal_item"]
+            if cited and not whole_meal:
+                raise Problem("VALIDATION_ERROR", "这条引用只指定一项食物，请修改该项目的日期")
+            if cited:
+                meal = get_resource(db, account.id, "meal", cmd.target_id)
+                if any(get_resource(db, account.id, "meal_item", r["resource_id"]).data["meal_id"] != meal.id
+                       for r in cited):
+                    raise Problem("VALIDATION_ERROR", "引用的食物不属于要移动的餐次")
+        if moving_meal and cmd.command_type in {"meal.move", "meal_item.update"}:
+            match = local_intents.meal_date_move(message.text)
+            if match:
+                destination = local_intents.named_date(match["destination"], message.local_date)
+                payload = cmd.payload.get("changes", {}) if cmd.command_type == "meal_item.update" else cmd.payload
+                if not destination or not isinstance(payload, dict) or payload.get("local_date") != destination.isoformat():
+                    raise Problem("VALIDATION_ERROR", "请按用户指定的实际目标日期修改原记录")
+                source_dates = re.findall(local_intents.DATE_WORD, match["source"])
+                if len(source_dates) == 1:
+                    kind = "meal" if cmd.command_type == "meal.move" else "meal_item"
+                    original = get_resource(db, account.id, kind, cmd.target_id)
+                    original_date = local_intents.named_date(source_dates[0], message.local_date)
+                    if original.local_date != original_date:
+                        raise Problem("VALIDATION_ERROR", "选中的记录不在用户指定的原日期")
         create_alternatives = {"meal_item.create": ("meal_item", "meal_item_update"),
                                "measurement.create": ("measurement", "measurement_update"),
                                "workout_session.create": ("workout_session", "workout_log_upsert")}
@@ -397,7 +428,57 @@ class Worker:
                 and bool(re.search(r"改成|改为|修改|更正|纠正|不是|更新|这次|这条|这份", query))
                 and not re.search(r"(?:另外|另|再|并|同时|还)(?:帮我)?(?:记|加|新增|录入)", query))
 
-    def selected_tools(self, query, references=()):
+    @staticmethod
+    def is_meal_date_correction(query, references):
+        meal_scope = (any(r["resource_type"] == "meal_item" for r in references)
+                      or re.search(r"餐|饭|食物|[这那]顿|饮食", query))
+        return bool(meal_scope and (local_intents.meal_date_move(query)
+                    or re.search(r"记错(?:了)?日期|日期(?:记错|错了|更正|纠正|改为|改到|改成)", query)))
+
+    def exact_meal_move(self, message):
+        move = local_intents.meal_date_move(message.text)
+        if not move:
+            return None
+        source = re.sub(r"\s+", "", move["source"])
+        whole = local_intents.EXPLICIT_MEAL.fullmatch(source)
+        references = [r for r in message.references if r["resource_type"] == "meal_item"]
+        if not whole and len(references) != 1:
+            return None
+        with Session.begin() as db:
+            account, _ = live(db, self.token)
+            service = Business(db, account, day=message.local_date)
+            target_date = local_intents.named_date(move["destination"], message.local_date)
+            if whole:
+                source_date = local_intents.named_date(whole["date"], message.local_date)
+                meal_type = local_intents.MEAL_NAMES[whole["meal"]]
+                if move["meal"] and local_intents.MEAL_NAMES[move["meal"]] != meal_type:
+                    return None
+                if source_date is None or target_date is None:
+                    raise Problem("VALIDATION_ERROR", "请检查要移动的原日期或目标日期")
+                meal = singleton(db, account.id, "meal", f"{source_date}:{meal_type}")
+                rows = service.meal_items(meal) if meal else []
+                if not rows:
+                    raise Problem("INPUT_REQUIRED", "原日期的这餐没有可移动的饮食记录，请确认是哪一餐")
+                versions = {row.id: row.version for row in rows}
+                if any(versions.get(ref["resource_id"]) != ref["version"] for ref in references):
+                    raise Problem("VERSION_CONFLICT", "引用与原日期的餐次或当前记录版本不符", 409)
+                return {"command_type": "meal.move", "target_id": meal.id, "expected_version": meal.version,
+                        "payload": {"local_date": target_date.isoformat(),
+                                    "items": [{"id": row.id, "version": row.version} for row in rows]}}
+            ref = references[0]
+            row = get_resource(db, account.id, "meal_item", ref["resource_id"])
+            prefix = (r"(?:请|请帮我|帮我)?(?:把|将)?(?:这条|这份|这项|这个|"
+                      + re.escape(row.data["food"]) + r")?(?:记录)?(?:的?日期(?:记错了|错了)?|记错日期了|记错了)?[，,]*")
+            if not re.fullmatch(prefix, source) or move["meal"]:
+                return None
+            if target_date is None:
+                raise Problem("VALIDATION_ERROR", "请检查目标日期")
+            if target_date == row.local_date:
+                raise Problem("VALIDATION_ERROR", "请选择不同的目标日期")
+            return {"command_type": "meal_item.update", "target_id": row.id, "expected_version": ref["version"],
+                    "payload": {"changes": {"local_date": target_date.isoformat()}}}
+
+    def selected_tools(self, query, references=(), latest=None):
         groups = [
             (r"吃|喝|餐|饭|食|蛋|面|奶|份|碗|摄入|热量", {"meal_item_create", "meal_item_update", "meal_status_set"}),
             (r"身高|体重|体脂|围|公斤|斤|测量|称", {"measurement_create", "measurement_update"}),
@@ -417,6 +498,9 @@ class Worker:
         if len(chosen) == 2:
             chosen |= {"meal_item_create", "meal_item_update", "measurement_create", "measurement_update",
                        "profile_patch", "memory_propose", "workout_log_upsert", "workout_session_create"}
+        if self.is_meal_date_correction(latest or query, references):
+            chosen.discard("meal_item_create")
+            chosen.update({"meal_move", "meal_item_update"})
         for kind, create, update in (
                 ("meal_item", "meal_item_create", "meal_item_update"),
                 ("measurement", "measurement_create", "measurement_update"),
@@ -471,7 +555,9 @@ class Worker:
     @staticmethod
     def observation_summary(observation):
         if isinstance(observation, dict) and "command_type" in observation and "result" in observation:
-            return {"command": observation["command_type"], "status": "committed",
+            dates = {key: observation["result"][key] for key in ("from_date", "to_date", "meal_type")
+                     if key in observation["result"]}
+            return {"command": observation["command_type"], "status": "committed", **dates,
                     "resources": observation["resources"], "nutrition_status": observation.get("nutrition_status")}
         return observation
 
@@ -510,7 +596,7 @@ class Worker:
     def react(self, run, account, messages, results):
         base = self.context(run, account, messages, results)
         history = list(run.checkpoint)
-        tools = self.selected_tools(" ".join(msg.text for msg in messages), self.references)
+        tools = self.selected_tools(" ".join(msg.text for msg in messages), self.references, latest=messages[-1].text)
         schema = [tool.spec() for tool in tools]
         allowed = {tool.key for tool in tools}
         if model.input_size([base, schema]) > settings.input_tokens:
@@ -625,6 +711,18 @@ class Worker:
             if any(action["command_type"] == "review.save" for action in completed_actions):
                 return "succeeded", "周期复盘已保存。", None
             return "succeeded", self.review({"start": start.isoformat(), "end": end.isoformat()}), None
+        if self.is_meal_date_correction(text_value, msg.references):
+            moved = next((action for action in completed_actions if action["command_type"] in {
+                          "meal.move", "meal_item.update"}), None)
+            if moved and not run.checkpoint:
+                day = moved["result"]["items"][0]["local_date"]
+                return "succeeded", f"原饮食记录已移至 {day}。", None
+            if not run.checkpoint and (command := self.exact_meal_move(msg)):
+                result = self.command(command, "meal-date-move", origin="worker")
+                day = result["result"]["items"][0]["local_date"]
+                return "succeeded", f"原饮食记录已移至 {day}。", None
+            if not settings.model_ready:
+                raise Problem("INPUT_REQUIRED", "请提供原日期和餐次，或引用具体食物并填写要移到的日期")
         if settings.model_ready:
             return self.react(run, account, messages, completed_actions)
         commands = local_intents.parse(text_value, msg.local_date)

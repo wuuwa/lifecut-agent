@@ -563,3 +563,105 @@ def test_whole_meal_confirmation_checks_all_item_versions(client):
     assert logical(client,"/meals")["days"][-1]["item_count"] == 0
     command(client,"operation.undo",{"operation_id":removed["operation_id"]})
     assert logical(client,"/meals")["days"][-1]["item_count"] == 2
+
+
+def test_move_whole_meal_updates_source_and_destination_without_copying(client):
+    source = yesterday(client)
+    destination = logical(client, "/bootstrap")["local_date"]
+    nutrition = {"kcal": 100, "protein": 4, "carbs": 12, "fat": 4}
+    egg = resource(food(client, source, nutrition=nutrition))
+    soy = resource(food(client, source, "豆浆", nutrition=nutrition))
+    lunch = resource(food(client, source, "米饭", meal_type="lunch", nutrition=nutrition))
+    existing = resource(food(client, destination, "燕麦", nutrition=nutrition))
+    original = logical(client, f"/meals?local_date={source}")["days"][0]["meals"][0]
+    payload = {"local_date": destination,
+               "items": [{key: item[key] for key in ("id", "version")} for item in original["items"]]}
+
+    assert command(client, "meal.move", {**payload, "items": payload["items"][:1]}, original,
+                   status=409)["code"] == "VERSION_CONFLICT"
+    assert logical(client, f"/meals?local_date={source}")["days"][0]["item_count"] == 3
+    key = uid()
+    moved = command(client, "meal.move", payload, original, key=key)
+    assert command(client, "meal.move", payload, original, key=key) == moved
+    assert {item["id"] for item in moved["result"]["items"]} == {egg["id"], soy["id"]}
+    assert all(item["nutrition"] == nutrition for item in moved["result"]["items"])
+
+    old = logical(client, f"/meals?local_date={source}")["days"][0]
+    new = logical(client, f"/meals?local_date={destination}")["days"][0]
+    assert [meal["meal_type"] for meal in old["meals"]] == ["lunch"]
+    assert old["meals"][0]["items"][0]["id"] == lunch["id"]
+    assert old["totals"]["kcal"] == 100
+    assert new["totals"]["kcal"] == 300
+    assert {i["id"] for i in new["meals"][0]["items"]} == {egg["id"], soy["id"], existing["id"]}
+
+    command(client, "operation.undo", {"operation_id": moved["operation_id"]})
+    assert logical(client, f"/meals?local_date={source}")["days"][0]["item_count"] == 3
+    assert logical(client, f"/meals?local_date={destination}")["days"][0]["item_count"] == 1
+
+
+def test_chat_moves_whole_meal_without_needing_model(client, monkeypatch):
+    from lifecut import model
+    from lifecut.core import settings
+
+    eggs = resource(food(client))
+    milk = resource(food(client, name="牛奶"))
+    monkeypatch.setattr(type(settings), "model_ready", property(lambda _: True))
+
+    def unexpected_model_call(*args, **kwargs):
+        pytest.fail("An explicit source, meal, and destination can be handled without a model")
+    monkeypatch.setattr(model, "request", unexpected_model_call)
+
+    run = enqueue(client, "把今天的早餐移到昨天")
+    process()
+    result = logical(client, "/runs/" + run)
+
+    assert result["state"] == "succeeded"
+    assert [action["command_type"] for action in result["completed"]] == ["meal.move"]
+    target = logical(client, f"/meals?local_date={yesterday(client)}")["days"][0]
+    assert {item["id"] for item in target["meals"][0]["items"]} == {eggs["id"], milk["id"]}
+    assert logical(client, "/meals")["days"][-1]["meals"] == []
+
+
+def test_chat_date_correction_updates_only_referenced_food_and_marks_history(client):
+    enqueue(client, "早餐吃了两个鸡蛋")
+    process()
+    old = logical(client, "/meals")["days"][-1]["meals"][0]["items"][0]
+    another = resource(food(client, name="牛奶"))
+    destination = yesterday(client)
+    reference = {"resource_type": "meal_item", "resource_id": old["id"], "version": old["version"]}
+    run = enqueue(client, "日期记错了，改成昨天", [reference])
+    process()
+
+    assert logical(client, "/runs/" + run)["state"] == "succeeded"
+    assert [item["id"] for item in logical(client, "/meals")["days"][-1]["meals"][0]["items"]] == [another["id"]]
+    new = logical(client, f"/meals?local_date={destination}")["days"][0]["meals"][0]["items"][0]
+    assert new["id"] == old["id"] and new["quantity"] == old["quantity"]
+    cards = logical(client, "/conversation/messages")["items"][1]["cards"]
+    snapshot = cards[0]["result"]["items"][0]
+    assert snapshot["local_date"] == old["local_date"] and snapshot["current_local_date"] == destination
+    assert snapshot["current_version"] == new["version"] and not snapshot["current_deleted"]
+
+
+def test_model_cannot_copy_meal_during_date_correction(client, monkeypatch):
+    from lifecut import model
+    from lifecut.core import settings
+
+    original = resource(food(client, name="牛奶"))
+    monkeypatch.setattr(type(settings), "model_ready", property(lambda _: True))
+
+    def copy_instead_of_move(messages, timeout, *, tools=(), output=2000):
+        assert "meal_move" in {tool.key for tool in tools}
+        assert "meal_item_create" not in {tool.key for tool in tools}
+        if messages[-1]["role"] == "tool":
+            return {"role": "assistant", "content": "请确认原餐次。", "tool_calls": []}, {}
+        arguments = {"payload": {"food": "牛奶", "meal_type": "breakfast", "local_date": yesterday(client)}}
+        return {"role": "assistant", "content": None, "tool_calls": [{
+            "id": "copy", "function": {"name": "meal_item_create", "arguments": json.dumps(arguments)}}]}, {}
+
+    monkeypatch.setattr(model, "request", copy_instead_of_move)
+    run = enqueue(client, "刚才那餐日期记错了，挪到昨天")
+    process()
+
+    assert not logical(client, "/runs/" + run)["completed"]
+    assert logical(client, f"/meals?local_date={yesterday(client)}")["days"][0]["meals"] == []
+    assert logical(client, "/meals")["days"][-1]["meals"][0]["items"][0]["id"] == original["id"]
