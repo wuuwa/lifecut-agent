@@ -1,5 +1,6 @@
 import re
 from datetime import UTC, date, timedelta
+from math import isclose
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError
@@ -7,16 +8,16 @@ from pydantic import ValidationError
 from .contracts import Command, PAYLOADS, WorkoutPlan
 from .core import Problem, digest, local_time, now, uid
 from .models import Action
-from .queries import NUTRIENTS, UNITS, effective_memory, metric_rows, plan_data, profile_data, review_snapshot
+from .queries import NUTRIENTS, UNITS, effective_memory, meal_day_window, metric_rows, plan_data, profile_data, review_snapshot
 from .repository import (event, get_resource, lookup_action, new_resource, owned, ref, select_resources,
                          singleton, snapshot, update, version_check)
 
 
-INTERNAL = {"meal_item.set_estimate", "meal_item.estimate_failed", "review.save"}
+INTERNAL = {"meal_item.set_estimate", "meal_item.estimate_failed", "review.save", "meal.copy"}
 CONFIRMATION = {"draft.adopt", "memory.confirm", "record.delete", "meal.delete", "operation.undo", "memory.delete"}
 REVERSIBLE = {"measurement.create", "measurement.update", "meal_item.create", "meal_item.update",
               "record.delete", "profile.patch", "memory.propose", "memory.confirm", "memory.patch",
-              "memory.delete", "workout_session.create", "workout_log.upsert", "meal.status.set", "meal.delete", "meal.move"}
+              "memory.delete", "workout_session.create", "workout_log.upsert", "meal.status.set", "meal.delete", "meal.move", "meal.copy"}
 
 
 class Business:
@@ -95,6 +96,12 @@ class Business:
                                                    "source": self.source}, day, audit=False)
         for item in payload.items:
             values = self.measurement_values(item.metric, item.value, item.unit, item.side)
+            if item.metric == "height":
+                heights = metric_rows(self.db, self.owner, "height")
+                if heights and isclose(values["value"], heights[0].data["value"]):
+                    current = heights[0]
+                    raise Problem("HEIGHT_ALREADY_RECORDED",
+                                  f"已有 {current.data['value']:g} cm 的身高记录（{current.local_date}）", 409)
             self.create("measurement", {**item.model_dump(mode="json"), **values, "batch_id": batch.id,
                                         "precision": payload.precision, "measured_at": at,
                                         "source_reference": self.source}, day)
@@ -135,8 +142,7 @@ class Business:
         self.change(row, {**row.data, "status": payload.status})
 
     def meal_items(self, meal):
-        return [row for row in select_resources(self.db, self.owner, "meal_item", meal.local_date,
-                                                meal.local_date + timedelta(days=1))
+        return [row for row in select_resources(self.db, self.owner, "meal_item", *meal_day_window(meal.local_date))
                 if row.data["meal_id"] == meal.id]
 
     def confirmed_meal_items(self, meal, items):
@@ -164,6 +170,27 @@ class Business:
             self.change(row, {**row.data, "meal_id": destination.id}, day=day)
         self.result = {"from_date": meal.local_date.isoformat(), "to_date": day.isoformat(),
                        "meal_type": meal.data["meal_type"]}
+
+    def meal_copy(self, cmd, payload):
+        source = self.target("meal", cmd)
+        day = self.date(payload.local_date)
+        if day == source.local_date and payload.meal_type == source.data["meal_type"]:
+            raise Problem("VALIDATION_ERROR", "请选择另一日期或餐次作为复制目标")
+        rows = {row.id: row for row in self.meal_items(source)}
+        selected = {str(item.id): item.version for item in payload.items}
+        if len(selected) != len(payload.items) or not selected.keys() <= rows.keys():
+            raise Problem("VERSION_CONFLICT", "原餐次项目已有变化，请重新选择", 409)
+        destination = self.meal_group(day, payload.meal_type)
+        copied = {row.data.get("copied_from_item_id") for row in self.meal_items(destination)}
+        for item_id, version in selected.items():
+            if item_id in copied:
+                continue
+            row = rows[item_id]
+            version_check(row, version)
+            self.create("meal_item", {**row.data, "meal_id": destination.id, "meal_type": payload.meal_type,
+                                      "source_reference": self.source, "copied_from_item_id": row.id}, day)
+        self.result = {"from_date": source.local_date.isoformat(), "to_date": day.isoformat(),
+                       "meal_type": payload.meal_type, "already_copied": len(selected.keys() & copied)}
 
     def food_data(self, data, *, nutrition_changed=False, portion_changed=False):
         if nutrition_changed:
@@ -687,7 +714,7 @@ def run_command(db, account, cmd: Command, key, *, origin="button", run=None, so
         raise Problem("VALIDATION_ERROR", "未知业务命令")
     if (code in INTERNAL and origin not in {"worker", "model"}) or (code in CONFIRMATION and origin == "model"):
         raise Problem("FORBIDDEN", "该操作需要明确的用户确认或内部授权", 403)
-    if origin == "model" and code in {"reminder.dismiss", "review.request", "meal_item.retry_estimate",
+    if origin == "model" and code in {"meal.copy", "reminder.dismiss", "review.request", "meal_item.retry_estimate",
                                       "meal_item.estimate_failed", "draft.refresh"}:
         raise Problem("FORBIDDEN", "该操作不可由模型直接调用", 403)
     fingerprint = digest(cmd.model_dump(mode="json"))

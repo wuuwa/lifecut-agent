@@ -16,7 +16,8 @@ from .core import Problem, Session, digest, local_time, now, settings, uid
 from .harness import (MAX_SECONDS, account_time, actions_for, check_budget, claim, completed, fault,
                       finish, live, message_payload, reserve)
 from .models import Event, Invocation, Message
-from .queries import (effective_memory, meal_data, metric_rows, metric_summary, plan_data, profile_data, review_snapshot)
+from .queries import (effective_memory, meal_data, meal_day_window, metric_rows, metric_summary, plan_data,
+                      profile_data, review_snapshot)
 from .repository import get_resource, select_resources, singleton, snapshot, version_check
 
 log = logging.getLogger("lifecut")
@@ -264,13 +265,19 @@ class Worker:
             raise
 
     def query(self, db, account, day, args):
-        if not isinstance(args, dict) or set(args) - {"section", "start", "end"}:
+        if not isinstance(args, dict) or set(args) - {"section", "start", "end", "local_date"}:
             raise Problem("VALIDATION_ERROR", "查询参数无效")
         section = args.get("section")
+        if args.get("local_date") and (section != "meals" or args.get("start") or args.get("end")):
+            raise Problem("VALIDATION_ERROR", "饮食单日请只传 local_date，范围查询请传 start 和 end")
         try:
             start = date.fromisoformat(args["start"]) if args.get("start") else day - timedelta(days=7)
             end = date.fromisoformat(args["end"]) if args.get("end") else (day if section == "review_snapshot" else
                                                                          day + timedelta(days=1))
+            if args.get("local_date"):
+                start, end = meal_day_window(date.fromisoformat(args["local_date"]))
+            elif section == "meals" and args.get("start") and args.get("end") and start == end:
+                start, end = meal_day_window(start)
         except (ValueError, TypeError) as exc:
             raise Problem("VALIDATION_ERROR", "请使用 YYYY-MM-DD 日期") from exc
         if not start < end or (end - start).days > 90 or end > local_time(account).date() + timedelta(days=1):
@@ -654,6 +661,43 @@ class Worker:
                         "code": "INPUT_REQUIRED", "message": observation["question"],
                         "details": {"candidates": observation["candidates"]}}
 
+    def copy_meal(self, intent, completed_actions):
+        receipt = next((a for a in completed_actions if a["command_type"] == "meal.copy"), None)
+        if not receipt:
+            with Session.begin() as db:
+                _, run = live(db, self.token)
+                run.context = {**run.context, "meal_copy": True}
+            with Session.begin() as db:
+                account, _ = live(db, self.token)
+                source_day = intent.source_date
+                if not source_day or intent.invalid_date:
+                    raise Problem("INPUT_REQUIRED", "请告诉我要照搬哪一天的饮食。")
+                if not intent.destination_date:
+                    raise Problem("INPUT_REQUIRED", "请给出有效的目标日期，例如「记到今天」。")
+                if not intent.source_meal:
+                    raise Problem("INPUT_REQUIRED", f"{source_day} 要复制哪一餐？",
+                                  details={"candidates": ["早餐", "午餐", "晚餐", "加餐"]})
+                meal = singleton(db, account.id, "meal", f"{source_day}:{intent.source_meal}")
+                rows = Business(db, account).meal_items(meal) if meal else []
+                if not rows:
+                    raise Problem("INPUT_REQUIRED", f"{source_day} 的这餐没有食物记录，请核对来源日期或餐次。")
+                selected = local_intents.select_copy_items(rows, intent)
+                if not selected:
+                    names = "、".join(dict.fromkeys(row.data["food"] for row in rows))
+                    raise Problem("INPUT_REQUIRED", f"这餐记录了{names}。请用「只要…」或「不吃…」指定要复制的食物。")
+                args = {"command_type": "meal.copy", "target_id": meal.id, "expected_version": meal.version,
+                        "payload": {"local_date": intent.destination_date.isoformat(),
+                                    "meal_type": intent.destination_meal or intent.source_meal,
+                                    "items": [{"id": row.id, "version": row.version} for row in selected]}}
+            receipt = self.command(args, "meal-copy", origin="worker")
+        result = receipt["result"]
+        names = {"breakfast": "早餐", "lunch": "午餐", "dinner": "晚餐", "snack": "加餐"}
+        target = f"{result['to_date']} {names.get(result['meal_type'], '未分类')}"
+        count = len(result["items"])
+        if not count:
+            return "succeeded", f"{target} 已有本次选中的复制记录，无需重复添加。", None
+        return "succeeded", f"已从 {result['from_date']} 复制 {count} 条食物到 {target}。", None
+
     def execute(self):
         run, account, messages, completed_actions = self.state()
         context = run.context
@@ -675,6 +719,10 @@ class Worker:
             return "succeeded", "指定食物的营养已更新。", None
         msg = messages[-1]
         text_value = msg.text
+        if intent := local_intents.meal_copy_intent(messages):
+            if local_intents.COPY_CANCEL.fullmatch(text_value):
+                return "cancelled", "已取消餐食复制。", None
+            return self.copy_meal(intent, completed_actions)
         if local_intents.ADOPT.fullmatch(text_value):
             if any(action["command_type"] == "draft.adopt" for action in completed_actions):
                 return "succeeded", "正式方案已采用。", None

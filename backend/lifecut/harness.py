@@ -4,6 +4,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, select
 
+from . import local_intents
 from .core import Problem, digest, local_time, now, settings, uid
 from .models import Account, Action, Attempt, Invocation, Message, Run
 from .repository import event, lock_account, lookup_action, new_resource, owned, singleton, update
@@ -60,11 +61,28 @@ def send_message(db, account, body, key):
     for reference in body.references:
         row = get_resource(db, account.id, reference.resource_type, reference.resource_id)
         version_check(row, reference.version)
+    reply_to = body.reply_to_run_id
+    if not reply_to and not body.references and local_intents.is_meal_copy_reply(body.text):
+        latest = db.scalar(select(Message).where(Message.owner_id == account.id)
+                           .order_by(Message.seq.desc()).limit(1))
+        if latest:
+            previous_run = db.get(Run, latest.run_id)
+            if previous_run and previous_run.context.get("meal_copy"):
+                if previous_run.state == "waiting_input" and latest.role == "assistant":
+                    reply_to = previous_run.id
+                elif previous_run.state in {"queued", "running", "succeeded"}:
+                    previous = db.scalar(select(Message).where(Message.run_id == previous_run.id,
+                                         Message.role == "user").order_by(Message.seq.desc()).limit(1))
+                    if previous and previous.text == body.text and not previous.references:
+                        result = {"message_id": previous.id, "run_id": previous_run.id}
+                        db.add(Action(owner_id=account.id, key=key, fingerprint=fingerprint,
+                                      command="message.send", result=result))
+                        return result
     at = now()
     day = local_time(account, at).date()
     account.message_seq += 1
-    if body.reply_to_run_id:
-        run = owned(db, Run, account.id, str(body.reply_to_run_id))
+    if reply_to:
+        run = owned(db, Run, account.id, str(reply_to))
         if run.state != "waiting_input":
             raise Problem("VERSION_CONFLICT", "该任务当前没有等待补充", 409)
         run.queue_seq = account.message_seq

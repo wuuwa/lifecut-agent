@@ -92,6 +92,10 @@ def food_totals(rows):
             "estimated": any(r.data.get("nutrition_source") == "model_estimate" for r in rows)}
 
 
+def meal_day_window(day):
+    return day, day + timedelta(days=1)
+
+
 def meal_data(db, owner, start, end):
     rows = select_resources(db, owner, "meal_item", start, end)
     groups = select_resources(db, owner, "meal", start, end)

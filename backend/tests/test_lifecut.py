@@ -665,3 +665,111 @@ def test_model_cannot_copy_meal_during_date_correction(client, monkeypatch):
     assert not logical(client, "/runs/" + run)["completed"]
     assert logical(client, f"/meals?local_date={yesterday(client)}")["days"][0]["meals"] == []
     assert logical(client, "/meals")["days"][-1]["meals"][0]["items"][0]["id"] == original["id"]
+
+
+def test_copy_lunch_keeps_confirmed_date_and_excludes_food_only_this_time(client, monkeypatch):
+    from lifecut import model
+    from lifecut.core import settings
+
+    today = date.fromisoformat(logical(client, "/bootstrap")["local_date"])
+    source = today - timedelta(days=2)
+    source_name = f"{source.month} 月 {source.day} 日"
+    nutrition = {"kcal": 160, "protein": 20, "carbs": 10, "fat": 4}
+    chicken = resource(food(client, str(source), "鸡胸肉", meal_type="lunch", nutrition=nutrition))
+    fried = resource(food(client, str(source), "炸鸡柳", meal_type="lunch", nutrition=nutrition))
+    dinner = resource(food(client, str(source), "米饭", meal_type="dinner", nutrition=nutrition))
+    monkeypatch.setattr(type(settings), "model_ready", property(lambda _: True))
+
+    def unexpected_model(*args, **kwargs):
+        pytest.fail("An explicit copy and its clarifications should be handled without a model call")
+    monkeypatch.setattr(model, "request", unexpected_model)
+
+    run = enqueue(client, "照搬某天吃的到今天，不吃炸鸡柳")
+    process()
+    assert logical(client, "/runs/" + run)["state"] == "waiting_input"
+    assert enqueue(client, "来源是 " + source_name) == run
+    process()
+    assert source.isoformat() in logical(client, "/runs/" + run)["error"]["message"]
+    assert enqueue(client, "午餐") == run
+    process()
+    result = logical(client, "/runs/" + run)
+    assert result["state"] == "succeeded", result
+    copy = result["completed"][0]
+    assert copy["command_type"] == "meal.copy"
+    item = resource(copy)
+    assert item["id"] != chicken["id"]
+    assert item["nutrition"] == chicken["nutrition"] and item["quantity"] == chicken["quantity"]
+
+    assert enqueue(client, "午餐") == run
+    repeated = enqueue(client, f"照搬{source_name}的午餐到今天，不吃炸鸡柳")
+    process()
+    duplicate = logical(client, "/runs/" + repeated)
+    assert duplicate["state"] == "succeeded" and not duplicate["completed"][0]["result"]["items"]
+    original = logical(client, f"/meals?local_date={source}")["days"][0]
+    assert {(r["id"], r["version"]) for m in original["meals"] for r in m["items"]} == {
+        (row["id"], row["version"]) for row in (chicken, fried, dinner)}
+    target = logical(client, f"/meals?local_date={today}")["days"][0]
+    assert [(m["meal_type"], [r["food"] for r in m["items"]]) for m in target["meals"]] == [("lunch", ["鸡胸肉"])]
+    assert not logical(client, "/memory")["items"] and not logical(client, "/bootstrap")["profile"]
+
+    command(client, "operation.undo", {"operation_id": copy["operation_id"]})
+    assert logical(client, f"/meals?local_date={today}")["days"][0]["item_count"] == 0
+    assert logical(client, f"/meals?local_date={source}")["days"][0]["item_count"] == 3
+
+
+def test_meal_copy_recovers_after_commit_once(client):
+    source = yesterday(client)
+    food(client, source, "鸡胸肉", meal_type="lunch")
+    run = enqueue(client, f"今天午餐照搬{source}午餐")
+    worker = worker_process("action_after_commit")
+    try:
+        assert worker.wait(timeout=10) == 75
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+    resumed = worker_process()
+    try:
+        result = wait_until(lambda: (r if (r := logical(client, "/runs/" + run))["state"] == "succeeded" else None))
+        assert result["attempt"] == 2
+        assert [action["command_type"] for action in result["completed"]] == ["meal.copy"]
+        assert logical(client, "/meals")["days"][-1]["item_count"] == 1
+        assert logical(client, f"/meals?local_date={source}")["days"][0]["item_count"] == 1
+    finally:
+        resumed.terminate()
+        resumed.wait(timeout=5)
+
+
+def test_model_can_query_single_day_meal_using_local_date_or_equal_bounds(client):
+    day = yesterday(client)
+    other = (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    food(client, day, name="牛奶")
+    food(client, other, name="鸡蛋")
+    boot = logical(client, "/bootstrap")
+    run = enqueue(client, "昨天吃了什么？")
+    with Session.begin() as db:
+        token = claim(db, "test-read")
+    worker = Worker(token)
+    with Session.begin() as db:
+        account = db.get(Account, boot["account"]["id"])
+        explicit = worker.query(db, account, date.fromisoformat(day), {"section": "meals", "local_date": day})
+        legacy = worker.query(db, account, date.fromisoformat(day), {"section": "meals", "start": day, "end": day})
+    assert token[1] == run
+    assert explicit == legacy == logical(client, f"/meals?local_date={day}")["days"]
+    assert explicit[0]["item_count"] == 1
+
+
+def test_same_height_in_alternate_units_preserves_history_and_next_day_bmi(client):
+    older = (date.fromisoformat(yesterday(client)) - timedelta(days=1)).isoformat()
+    measurements(client, [("height", 172, "cm")], older)
+    current = resource(measurements(client, [("height", 175, "cm")], yesterday(client)))
+    duplicate = command(client, "measurement.create", {"items": [{"metric": "height", "value": 1.75, "unit": "m"}]},
+                        status=409)
+    assert duplicate["code"] == "HEIGHT_ALREADY_RECORDED"
+    assert yesterday(client) in duplicate["message"]
+    weight = resource(measurements(client, [("weight", 70, "kg")]))
+    bmi = logical(client, "/metrics?metric=bmi")["current"]
+    assert bmi["id"] == weight["id"] and bmi["value"] == 22.9 and bmi["height_source"]["id"] == current["id"]
+    assert [row["value"] for row in logical(client, "/metrics?metric=height")["records"]] == [175, 172]
+    revised = command(client, "measurement.update", {"value": 176}, current)
+    assert resource(revised)["id"] == current["id"]
+    assert logical(client, "/metrics?metric=bmi")["current"]["value"] == 22.6

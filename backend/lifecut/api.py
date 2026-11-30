@@ -25,7 +25,7 @@ from .contracts import ChatInput, Command, Schema
 from .core import Problem, Session, cursor_decode, cursor_encode, digest, local_time, now, settings, uid
 from .harness import change_run, message_payload, queue_special, run_detail, run_payload, send_message
 from .models import Account, Action, Event, LoginSession, Message, Resource, Run
-from .queries import effective_memory, meal_data, metric_data, metric_summary, plan_data, profile_data, reminders, review_data
+from .queries import effective_memory, meal_data, meal_day_window, metric_data, metric_summary, plan_data, profile_data, reminders, review_data
 from .repository import lock_account, owned, select_resources, snapshot
 
 app = FastAPI(title="LifeCut v2", version="1.0", docs_url=None, redoc_url=None, openapi_url=None)
@@ -335,7 +335,7 @@ def meals(request: Request, local_date: date | None = None, start: date | None =
     with Session.begin() as db:
         account = read_account(db, request)
         if local_date:
-            start, end = local_date, local_date + timedelta(days=1)
+            start, end = meal_day_window(local_date)
         return {"days": meal_data(db, account.id, *interval(start, end, local_time(account).date()))}
 
 

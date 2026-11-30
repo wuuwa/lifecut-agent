@@ -10,7 +10,7 @@ LifeCut v2 是一个可自托管的个人饮食、身体指标和训练管理工
 
 ### 桌面端
 
-D2 Pro 将三维人体、指标概览和底部指令栏放在同一个工作台。点击人体部位或指标标签可打开详情抽屉，打开对话可继续记录和查询。
+D2 Pro 将三维人体、指标概览和底部指令栏放在同一个工作台。点击人体部位或指标标签可打开详情抽屉，点击底部输入框即可展开主对话。
 
 ![LifeCut v2 桌面端，显示 D2 Pro 三维人体、指标趋势、今日饮食和训练](docs/images/lifecut-d2-desktop.png)
 
@@ -20,7 +20,7 @@ D2 Pro 将三维人体、指标概览和底部指令栏放在同一个工作台�
 
 <img src="docs/images/lifecut-d2-mobile.png" alt="LifeCut v2 移动端，显示人体指标和常驻指令栏" width="320">
 
-截图使用隔离测试账户的合成数据。
+截图摄于 D2 Pro 首次接入正式工作台时，使用隔离测试账户的合成数据。
 
 ## 快速启动
 
@@ -100,4 +100,4 @@ Compose 包含前端、Caddy、API、独立 worker、迁移和 PostgreSQL。Cadd
 
 ## 版本历史
 
-`main` 展示 LifeCut v2。此前的 LifeCut 后端版本仍可通过 Git 历史查看。[查看旧版源码与 README](https://github.com/wuuwa/lifecut-agent/tree/5f96c06963daeb9523b7ec00b6c3a46895ee5228)
+`main` 展示 LifeCut v2。近期改动和验收结果见[更新日志](CHANGELOG.md)。此前的 LifeCut 后端版本仍可通过 Git 历史查看。[查看旧版源码与 README](https://github.com/wuuwa/lifecut-agent/tree/5f96c06963daeb9523b7ec00b6c3a46895ee5228)

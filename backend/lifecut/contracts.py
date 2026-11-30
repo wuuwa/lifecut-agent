@@ -157,6 +157,11 @@ class MealMove(MealItems):
     local_date: date
 
 
+class MealCopy(MealItems):
+    local_date: date
+    meal_type: Meal
+
+
 class DeleteResource(Schema):
     resource_type: Literal["measurement", "meal_item", "workout_session"]
 
@@ -270,6 +275,7 @@ PAYLOADS = {
     "meal.status.set": MealStatus,
     "meal.delete": MealItems,
     "meal.move": MealMove,
+    "meal.copy": MealCopy,
     "record.delete": DeleteResource,
     "operation.undo": Undo,
     "draft.create": DraftCreate,

@@ -1,5 +1,5 @@
 import { Activity, CalendarDays, ChartNoAxesCombined, ChevronRight, CircleUserRound, Clock3,
-  Dumbbell, LogIn, MessageCircle, Utensils, X, Zap } from "lucide-react";
+  Dumbbell, LogIn, Utensils, X, Zap } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api, ApiError, type Bootstrap, convertReference, displayName, metricNames, metricUnits, type Ref, type Row,
@@ -10,7 +10,6 @@ import { Dashboard } from "./dashboard";
 import "./style.css";
 
 const dock = [
-  {id: "chat", title: "主对话", label: "对话", icon: MessageCircle},
   {id: "metrics", title: "身体指标", label: "指标", icon: Activity},
   {id: "intake", title: "饮食记录", label: "饮食", icon: Utensils},
   {id: "plans", title: "当前方案", label: "方案", icon: Dumbbell},
@@ -159,6 +158,7 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
   const [historyMounted, setHistoryMounted] = useState(false);
   const [taskMounted, setTaskMounted] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
+  const restoringInputFocus = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
   const taskTitle = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -199,9 +199,7 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
 
   function focusInput() {input.current?.focus({preventScroll: true});}
   function openChat() {
-    if (!chatOpen && document.activeElement instanceof HTMLElement &&
-        !document.activeElement.closest(".detail-drawer, .chat-drawer, .task-drawer"))
-      opener.current = document.activeElement;
+    if (restoringInputFocus.current || chatOpen) return;
     setHistoryMounted(true);
     setSurface("chat");
   }
@@ -229,9 +227,14 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
     const target = opener.current;
     requestAnimationFrame(() => {
       if (workspace.current?.querySelector(".d2-drawer[data-open='true']")) return;
-      if (target?.isConnected && target !== input.current && !target.closest("[hidden],[inert]") && target !== document.body)
+      if (!chatOpen && target?.isConnected && target !== input.current &&
+          !target.closest("[hidden],[inert]") && target !== document.body) {
         target.focus({preventScroll: true});
-      else document.querySelector<HTMLElement>('[data-dock="' + (tasksOpen ? "tasks" : "chat") + '"]')?.focus({preventScroll: true});
+      } else {
+        restoringInputFocus.current = true;
+        focusInput();
+        restoringInputFocus.current = false;
+      }
     });
   }
   function closeDetail() {if (activeDetail) dismiss();}
@@ -278,7 +281,6 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
   const applyComposer = (value: ComposerState) => {setComposer(value);setSendError("");};
   return <div className={"d2-desktop" + (activeDetail ? " has-detail" : "") + (chatOpen ? " chat-open" : "")} ref={workspace}>
     <header className="topbar"><Logo/>
-      <div className="thermal-legend"><span>人体示意</span><i aria-hidden="true"/></div>
       <div className="top-right">
         <span className="top-date"><CalendarDays size={15}/>{dateLabel}</span>
         <button className="account-button" aria-label="打开账户档案" onClick={() => openDetail("account","账户与档案")}>
@@ -306,7 +308,7 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
           </div>}
           {id.startsWith("metric-") && <SidedMetric metric={id.slice(7)} boot={boot} epoch={epoch} actions={actions}
             side={sides[id.slice(7)] ?? "unspecified"} setSide={side => setSides(old => ({...old,[id.slice(7)]:side}))}
-            editRequest={metricEdits[id]}/>}
+            editRequest={metricEdits[id]} open={activeDetail === id}/>}
           {id === "intake" && <Intake boot={boot} epoch={epoch} actions={actions}/>}
           {id === "plans" && <Plans boot={boot} epoch={epoch} actions={actions}/>}
           {id === "reviews" && <Review boot={boot} epoch={epoch} actions={actions}/>}
@@ -333,10 +335,9 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
           {dock.map(({id, title: name, label, icon: Icon}) => {
             const active = surface === id || id === "metrics" && Boolean(activeDetail?.startsWith("metric-"));
             return <button className="dock-button" data-dock={id} key={id} aria-label={name}
-              aria-expanded={active} aria-controls={id === "chat" ? "chat-drawer" : "detail-drawer"} onClick={() => {
+              aria-expanded={active} aria-controls="detail-drawer" onClick={() => {
                 if (surface === id) {dismiss();return;}
-                if (id === "chat") {openChat(); focusInput();}
-                else openDetail(id,name);
+                openDetail(id,name);
               }}><Icon size={17}/><span>{label}</span>
               {id === "reviews" && !!boot.reminders.length && <i className="dock-dot"/>}</button>;
           })}

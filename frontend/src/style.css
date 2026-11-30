@@ -31,10 +31,6 @@ summary:focus-visible,svg g:focus-visible {outline:2px solid #ffd489;outline-off
 .brand {display:inline-flex;align-items:center;gap:12px;font-size:21px;font-weight:740;letter-spacing:.02em;color:#fff3eb;white-space:nowrap}
 .brand-mark {display:grid;place-items:center;width:36px;height:36px;border-radius:11px;color:#30100f;
   background:var(--thermal);box-shadow:0 0 25px #ff71344f}
-.thermal-legend {position:absolute;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;
-  border:1px solid var(--line);background:#190f18b0;border-radius:100px;padding:7px 13px;font-size:11px;
-  color:var(--muted);white-space:nowrap}
-.thermal-legend i {width:114px;height:5px;border-radius:99px;background:linear-gradient(90deg,#36246e,#872a8a,#e54858,#fb9139,#ffe4a3)}
 .top-right,.top-date,.account-button {display:flex;align-items:center;gap:8px}
 .top-right {gap:15px}
 .top-date {color:var(--muted);font-size:12px}
@@ -295,6 +291,13 @@ summary {cursor:pointer;min-height:34px;padding:7px 0;color:#ffcb94;font-size:13
 .composer-chip {display:flex;align-items:center;gap:5px;padding:2px 6px;border-radius:6px;background:#41242d;color:#ffdac2;font-size:11px}
 .composer-chip button {padding:3px;min-width:25px;min-height:25px;display:grid;place-items:center}
 .trace {margin:8px 0;overflow-wrap:anywhere}
+.trace-heading {margin-bottom:4px}
+.trace-heading .icon-btn {width:44px;min-height:44px}
+.trace-log {display:grid;gap:5px;max-height:min(220px,27vh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.trace-log .primary {justify-self:start}
+.process-button[aria-expanded="true"] svg {transform:rotate(180deg)}
+.measurement-history {display:grid;gap:13px}
+.height-actions {flex-wrap:wrap}
 .trace-row {display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;font-size:11px;border-top:1px solid #51303a;padding:5px 0}
 .trace-row span:last-child {color:var(--muted)}
 .center {display:grid;place-items:center}
@@ -341,9 +344,8 @@ summary {cursor:pointer;min-height:34px;padding:7px 0;color:#ffcb94;font-size:13
   .topbar {height:58px;gap:5px}
   .brand {font-size:17px;gap:7px}
   .brand-mark {width:31px;height:31px;border-radius:9px}
-  .thermal-legend {font-size:10px;padding:5px 7px;gap:5px}
-  .thermal-legend i {width:30px}
-  .top-date {display:none}
+  .top-right {gap:8px}
+  .top-date {font-size:11px;gap:4px;white-space:nowrap}
   .account-button {min-width:44px;padding:0 8px;justify-content:center}
   .account-button span {display:none}
   .d2-workspace {height:auto;min-height:0;padding:0 10px;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
