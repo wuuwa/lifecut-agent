@@ -8,6 +8,7 @@ import { Account, ActiveRuns, ChatHistory, CommandInput, type ComposerState, Int
 import { Stage, StillBody } from "./stage";
 import { Dashboard } from "./dashboard";
 import "./style.css";
+import "./workspace.css";
 
 const dock = [
   {id: "metrics", title: "身体指标", label: "指标", icon: Activity},
@@ -280,15 +281,18 @@ function Desktop({boot, epoch, refresh, onLogout, externalError}: {
   };
   const applyComposer = (value: ComposerState) => {setComposer(value);setSendError("");};
   return <div className={"d2-desktop" + (activeDetail ? " has-detail" : "") + (chatOpen ? " chat-open" : "")} ref={workspace}>
-    <header className="topbar"><Logo/>
+    <header className="topbar" inert={mobile && !!surface}><Logo/>
       <div className="top-right">
         <span className="top-date"><CalendarDays size={15}/>{dateLabel}</span>
         <button className="account-button" aria-label="打开账户档案" onClick={() => openDetail("account","账户与档案")}>
           <CircleUserRound size={18}/><span>{boot.profile.name ?? boot.account.username}</span></button>
       </div>
     </header>
-    <main className="d2-workspace" onClick={e => {if (e.target === e.currentTarget) closeDetail();}}>
-      <h1 className="sr-only">身体数据桌面</h1>
+    <main className="d2-workspace" inert={mobile && !!surface} onClick={e => {if (e.target === e.currentTarget) closeDetail();}}>
+      <div className="workspace-heading">
+        <div><p className="workspace-eyebrow">YOUR DAILY PICTURE</p><h1>看见每一天的变化</h1></div>
+        <p className="workspace-description">记录身体、饮食与训练，找到自己的节奏。</p>
+      </div>
       <Stage boot={boot} sides={sides} selected={activeDetail?.startsWith("metric-") ? activeDetail.slice(7) : undefined}
         openMetric={openMetric} closeDetail={closeDetail} mobile={mobile} reducedMotion={reducedMotion} covered={!!surface}/>
       <Dashboard boot={boot} epoch={epoch} open={openDetail} openMetric={openMetric} concealed={Boolean(activeDetail) && !mobile}/>

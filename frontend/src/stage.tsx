@@ -1,4 +1,4 @@
-import { Pause, Play, ScanLine } from "lucide-react";
+import { Pause, Play, RotateCcw, ScanLine } from "lucide-react";
 import { Component, type CSSProperties, type PointerEvent, type ReactNode, Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { type Bootstrap, metricNames, metricUnits, sideNames } from "./api";
 import { bodyAnchors, type BodyMetric } from "./body-map";
@@ -159,6 +159,7 @@ export function Stage({boot, sides, selected, openMetric, closeDetail, mobile, r
     if (pointers.current.delete(e.pointerId)) beginGesture();
   }
   return <section className="stage-shell" aria-label="人体示意与身体指标">
+    <div className="stage-heading"><span>身体地图</span><p>点击指标，查看记录与趋势</p></div>
     <div className="stage-atmosphere" aria-hidden="true"><i/><i/><i/></div>
     <div className="body-stage" data-renderer={live ? "3d" : "static"} data-effects-active={effectsActive}>
       <div className="model-halo" aria-hidden="true">
@@ -191,16 +192,19 @@ export function Stage({boot, sides, selected, openMetric, closeDetail, mobile, r
           const anchor = bodyAnchors[key], side = sides[key] ?? "unspecified", row = boot.metrics[key]?.[side];
           return <button className={`body-label lane-${anchor.lane}`} key={key} data-anchor={key}
             style={{top: anchor.top + "%"}} aria-label={metricNames[key] + (row ? " " + row.value + " " + metricUnits[key] : " 未记录")}
+            title={row ? (key === "height" ? "基础资料" : "最近记录：" + row.local_date) : "点击添加"}
             aria-pressed={selected === key} onClick={() => openMetric(key)}>
-            <span className="body-label-name"><i/>{metricNames[key]}{["leg","arm"].includes(key) && <small>{sideNames[side]}</small>}</span>
+            <span className="body-label-name"><i/>{metricNames[key]}{key === "height" && <small>基础</small>}{["leg","arm"].includes(key) && side !== "unspecified" && <small>{sideNames[side]}</small>}</span>
             <strong>{row ? <>{Number(row.value.toFixed(1))}<small>{metricUnits[key]}</small></> : <em>未记录</em>}</strong>
-            {row && <span className="body-label-meta">{row.local_date?.slice(5)}
+            {row && <span className="body-label-meta">{key === "height" ? "基础资料" : row.local_date?.slice(5)}
               {key === "bmi" ? " · 计算值" : key === "body_fat" && row.source ? " · " + row.source : ""}</span>}
           </button>;
         })}
       </div>
     </div>
+    <p className="stage-disclaimer">人体为示意，不代表实际体型</p>
     <div className="stage-tools" aria-label="人体视图">
+      {live && <button className="reset-view" aria-label="重置人体视角" title="重置人体视角" onClick={reset}><RotateCcw size={14}/></button>}
       {live && !reducedMotion ?
         <button className="motion-toggle" aria-label={paused ? "恢复舞台动效" : "暂停舞台动效"}
           title={paused ? "恢复舞台动效" : "暂停舞台动效"} onClick={() => setPaused(value => !value)}

@@ -573,7 +573,7 @@ export function ChatHistory({boot, epoch, actions, composer, setComposer, sendin
               onReply={run => {setComposer({...composer, reply: run}); focusInput();}} onEdit={setEdit}/>)}
             {message.role === "assistant" && <button id={triggerId} className="text-button process-button"
               aria-expanded={showingTrace} aria-controls={traceId} onClick={() => setProcess(showingTrace ? undefined : message.id)}>
-              查看执行过程 <ChevronDown size={13}/>
+              {showingTrace ? "收起执行过程" : "查看执行过程"} <ChevronDown size={13}/>
             </button>}
             {showingTrace && <RunTrace id={traceId} runId={message.run_id} epoch={epoch} actions={actions} close={() => {
               setProcess(undefined);
